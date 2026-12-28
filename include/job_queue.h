@@ -8,6 +8,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#ifdef _WIN32
+#include <process.h>
+#endif
 #include <deque>
 #include <functional>
 #include <map>
@@ -18,9 +21,6 @@
 #include <string>
 #include <thread>
 #include <utility>
-#ifdef _WIN32
-#include <process.h>
-#endif
 #include <vector>
 
 namespace yt::jobs {
