@@ -91,4 +91,16 @@ curl -X POST http://127.0.0.1:8080/v1/conversions \
   -d '{"url":"https://youtu.be/VIDEO_ID","format":"mp3"}'
 ```
 
-`.github/workflows/integration.yml` is `workflow_dispatch` only and does not hit YouTube on every PR.
+### Live timing workflow
+
+`.github/workflows/integration.yml` is `workflow_dispatch` only and never runs on PRs. It requires
+an operator-supplied URL, either the `video_url` dispatch input or the `TEST_VIDEO_URL` repository
+variable, and installs a pinned `yt-dlp` (`yt_dlp_version` input, default `2024.12.23`) in a venv:
+
+```sh
+gh workflow run "Live integration" -f video_url='https://www.youtube.com/watch?v=VIDEO_ID'
+```
+
+The workflow builds the API, runs one conversion through `tests/live_timing.py` (safe to run
+locally against a fake-tool API too), checks for a non-empty output and no leftover `.partial`
+files, and uploads `timing.txt` and the API log as the `conversion-timing` artifact.
