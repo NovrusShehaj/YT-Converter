@@ -416,6 +416,8 @@ TEST_F(ApiTest, JobRoutesEnforceConfiguredApiKey) {
         }
     }
     ASSERT_EQ(status, "running");
+    // "running" is set when the operation starts, just before the fake child writes its marker.
+    ASSERT_TRUE(waitUntil([&] { return countLines(output_ / "yt-dlp.count") == 1; }));
 
     for (const std::string& badKey : {std::string(), std::string("wrong-key-value")}) {
         for (const auto& verb : {methods::GET, methods::DEL}) {
