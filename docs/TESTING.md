@@ -12,6 +12,8 @@ ctest --test-dir build --output-on-failure
 
 `BUILD_API=ON` (the default) requires cpprestsdk and builds the separate `yt-converter-api-tests`
 binary; configuration fails when cpprestsdk is missing. Use `-DBUILD_API=OFF` for a CLI-only build.
+A Windows MSVC CLI-only build (`-DBUILD_API=OFF -DBUILD_TESTS=OFF`) is smoke-tested in CI; the
+POSIX/shell-based test fakes and API are not supported on Windows.
 `./quick-test.sh` is a wrapper around the same commands (`BUILD_API=OFF ./quick-test.sh` for CLI only).
 
 ## Static checks

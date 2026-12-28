@@ -44,8 +44,10 @@ pip install yt-dlp
 brew install cmake boost cpprestsdk openssl yt-dlp ffmpeg
 ```
 
-Windows is not supported. The API's request gate is POSIX-only, and the Windows paths in the
-process runner and file locks are not built or tested anywhere. CI covers Linux and macOS.
+Windows: the CLI is compile-checked on MSVC in CI (`windows-cli` job, `BUILD_API=OFF`). The API
+(its request gate is POSIX-only), the shell-script test fakes, and the full test suite are not
+supported on Windows; use WSL2 for full functionality and testing. Runtime behavior of the
+Windows process and file-lock paths should still be treated as unverified.
 
 ## Build
 
