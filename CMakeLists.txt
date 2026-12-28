@@ -142,6 +142,7 @@ if(BUILD_TESTS)
         tests/test_security_argv.cpp
         tests/test_error.cpp
         tests/test_config.cpp
+        tests/test_cli.cpp
         tests/test_logger.cpp
         tests/test_job_queue.cpp
         tests/test_source_cache.cpp

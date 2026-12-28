@@ -11,6 +11,20 @@
 
 namespace {
 
+bool parseStrictInt(const std::string& value, int& out) {
+    try {
+        std::size_t parsedChars = 0;
+        const int parsed = std::stoi(value, &parsedChars);
+        if (parsedChars != value.size()) {
+            return false;
+        }
+        out = parsed;
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 void printServerInfo(const yt::Config& config, bool unauthenticated) {
     std::cout << "YouTube Converter API " << YTCONV_VERSION << '\n'
               << "Listening on http://" << config.bind << ':' << config.port << '\n'
@@ -63,12 +77,12 @@ int main(int argc, char* argv[]) {
         } else if (arg == "--bind") {
             config.bind = requireValue(arg);
         } else if (arg == "--port") {
-            try {
-                config.port = std::stoi(requireValue(arg));
-            } catch (const std::exception&) {
-                std::cerr << "Invalid --port value\n";
+            int port = 0;
+            if (!parseStrictInt(requireValue(arg), port) || port < 1 || port > 65535) {
+                std::cerr << "Invalid --port value (expected 1-65535)\n";
                 return 2;
             }
+            config.port = port;
         } else if (arg == "--output-dir") {
             config.output_dir = requireValue(arg);
         } else {

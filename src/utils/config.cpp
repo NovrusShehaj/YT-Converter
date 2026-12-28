@@ -53,7 +53,11 @@ int envInt(const char* name, int fallback, int minValue, int maxValue) {
         return fallback;
     }
     try {
-        const int parsed = std::stoi(raw);
+        std::size_t parsedChars = 0;
+        const int parsed = std::stoi(raw, &parsedChars);
+        if (parsedChars != raw.size()) {
+            throw Error(ErrorCode::ConfigError, std::string(name) + " must be an integer");
+        }
         if (parsed < minValue || parsed > maxValue) {
             throw Error(ErrorCode::ConfigError, std::string(name) + " is out of range");
         }
@@ -104,9 +108,17 @@ int64_t parseHumanSize(const std::string& value) {
         }
     }
     try {
-        const int64_t size = std::stoll(v);
+        std::size_t parsedChars = 0;
+        const int64_t size = std::stoll(v, &parsedChars);
+        if (parsedChars != v.size()) {
+            throw Error(ErrorCode::ConfigError,
+                        "YTCONV_MAX_FILESIZE must be a number such as 500M or 1G");
+        }
         if (size <= 0) {
             throw Error(ErrorCode::ConfigError, "YTCONV_MAX_FILESIZE must be positive");
+        }
+        if (size > std::numeric_limits<int64_t>::max() / multiplier) {
+            throw Error(ErrorCode::ConfigError, "YTCONV_MAX_FILESIZE is too large");
         }
         return size * multiplier;
     } catch (const Error&) {
@@ -189,7 +201,7 @@ Config loadConfigFromEnv() {
     config.cache_dir = trimCopy(envOr("YTCONV_CACHE_DIR", config.cache_dir));
     const std::string cacheMax = trimCopy(envOr("YTCONV_SOURCE_CACHE_MAX_BYTES", ""));
     if (!cacheMax.empty()) {
-        config.source_cache_max_bytes = parseHumanSize(cacheMax);
+        config.source_cache_max_bytes = cacheMax == "0" ? 0 : parseHumanSize(cacheMax);
     }
     config.yt_dlp_path = trimCopy(envOr("YTCONV_YT_DLP", config.yt_dlp_path));
     config.ffmpeg_path = trimCopy(envOr("YTCONV_FFMPEG", config.ffmpeg_path));

@@ -19,6 +19,20 @@ void handleSignal(int) {
     yt::process::requestShutdown();
 }
 
+bool parseStrictInt(const std::string& value, int& out) {
+    try {
+        std::size_t parsedChars = 0;
+        const int parsed = std::stoi(value, &parsedChars);
+        if (parsedChars != value.size()) {
+            return false;
+        }
+        out = parsed;
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 void printUsage(const char* programName, bool unicode) {
     const char* dash = unicode ? "—" : "-";
     std::cout
@@ -81,12 +95,12 @@ int main(int argc, char* argv[]) {
         } else if (arg == "--format" || arg == "-f") {
             formatOverride = requireValue(arg);
         } else if (arg == "--quality") {
-            try {
-                config.max_height = std::stoi(requireValue(arg));
-            } catch (const std::exception&) {
-                std::cerr << "Invalid --quality value\n";
+            int quality = 0;
+            if (!parseStrictInt(requireValue(arg), quality) || quality < 144 || quality > 4320) {
+                std::cerr << "Invalid --quality value (expected 144-4320)\n";
                 return 2;
             }
+            config.max_height = quality;
         } else if (arg == "--force") {
             config.force = true;
         } else if (arg == "--refresh") {
