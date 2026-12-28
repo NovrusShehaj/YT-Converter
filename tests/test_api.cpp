@@ -217,6 +217,35 @@ TEST_F(ApiTest, HealthReadyAndContract) {
     EXPECT_EQ(metrics.status_code(), status_codes::OK);
 }
 
+TEST_F(ApiTest, EnforcesJsonContentTypeAndBooleanFlags) {
+    const std::string url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    auto postWithContentType = [&](const json::value& body, const utility::string_t& type) {
+        http_client client(utility::conversions::to_string_t(base_));
+        http_request req(methods::POST);
+        req.set_request_uri(U("/v1/conversions"));
+        req.set_body(body);
+        req.headers()[U("Content-Type")] = type;
+        return client.request(req).get();
+    };
+
+    auto jsonp = postWithContentType(postBody(url, "mp3"), U("application/jsonp"));
+    EXPECT_EQ(jsonp.status_code(), status_codes::BadRequest);
+    EXPECT_EQ(field(jsonp.extract_json().get(), "error_code"), "invalid_input");
+
+    auto accepted = postWithContentType(postBody(url, "mp3"), U("Application/JSON; charset=utf-8"));
+    ASSERT_EQ(accepted.status_code(), status_codes::Accepted);
+    const auto job = waitJob(field(accepted.extract_json().get(), "job_id"));
+    EXPECT_EQ(field(job, "status"), "succeeded");
+
+    for (const char* name : {"refresh", "force"}) {
+        auto bad = postBody(url, "wav");
+        bad[utility::conversions::to_string_t(name)] = json::value::string(U("yes"));
+        auto response = request(methods::POST, "/v1/conversions", bad);
+        EXPECT_EQ(response.status_code(), status_codes::BadRequest) << name;
+        EXPECT_EQ(field(response.extract_json().get(), "error_code"), "invalid_input") << name;
+    }
+}
+
 TEST_F(ApiTest, RequiresApiKeyWhenConfigured) {
     server_->stop();
     yt::Config config;
@@ -842,6 +871,8 @@ TEST_F(GateTest, MalformedFramingIsRejected) {
         "Content-Length: 10\r\nTransfer-Encoding: chunked\r\n",
         "Transfer-Encoding: gzip\r\n",
         " folded: header\r\n",
+        std::string("X-Bad: va\x01") + "ue\r\n",
+        std::string("X-Bad: va\x7f") + "ue\r\n",
     };
     for (const auto& head : heads) {
         const auto response = exchange(postHead(head) + "0123456789");
@@ -851,6 +882,8 @@ TEST_F(GateTest, MalformedFramingIsRejected) {
     EXPECT_EQ(statusOf(badChunk), 400) << badChunk;
     const auto badLine = exchange("NOT-HTTP\r\n\r\n");
     EXPECT_EQ(statusOf(badLine), 400) << badLine;
+    const auto controlTarget = exchange("GET /v1/healthz\x01 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    EXPECT_EQ(statusOf(controlTarget), 400) << controlTarget;
     const auto bigHead =
         exchange("GET /v1/healthz HTTP/1.1\r\nX-Big: " + std::string(20000, 'a') + "\r\n\r\n");
     EXPECT_EQ(statusOf(bigHead), 431) << bigHead.substr(0, 100);

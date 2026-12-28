@@ -388,6 +388,12 @@ bool RequestGate::Impl::parseHead(Connection& conn, const std::string& head) {
             return false;
         }
     }
+    for (char c : conn.target) {
+        const unsigned char value = static_cast<unsigned char>(c);
+        if (value <= 0x20 || value == 0x7f) {
+            return false;
+        }
+    }
     std::size_t pos = lineEnd + 2;
     while (pos < head.size()) {
         const std::size_t end = head.find("\r\n", pos);
@@ -410,7 +416,14 @@ bool RequestGate::Impl::parseHead(Connection& conn, const std::string& head) {
                 return false;
             }
         }
-        conn.headers.emplace_back(name, trim(line.substr(colon + 1)));
+        const std::string value = trim(line.substr(colon + 1));
+        for (char c : value) {
+            const unsigned char byte = static_cast<unsigned char>(c);
+            if ((byte < 0x20 && byte != '\t') || byte == 0x7f) {
+                return false; // reject request smuggling / log-injection control bytes
+            }
+        }
+        conn.headers.emplace_back(name, value);
     }
     return true;
 }
