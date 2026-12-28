@@ -34,6 +34,10 @@ if [[ -n "${YTCONV_GATE_DIR:-}" && "$fmt" == "${YTCONV_GATE_FORMAT:-}" ]]; then
   done
 fi
 
+if [[ "$in" == "pipe:0" ]]; then
+  { printf 'OUT:'; cat; } > "$out"
+  exit 0
+fi
 if [[ ! -f "$in" ]]; then
   echo "input vanished: $in" >&2
   exit 1

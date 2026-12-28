@@ -41,6 +41,7 @@ struct Config {
     int source_cache_ttl_sec = 86400;
     std::int64_t source_cache_max_bytes = 10LL * 1024 * 1024 * 1024;
     bool sync_conversions = false;
+    bool streaming_pipe = false;
     std::string yt_dlp_path = "yt-dlp";
     std::string ffmpeg_path = "ffmpeg";
     std::string api_key;

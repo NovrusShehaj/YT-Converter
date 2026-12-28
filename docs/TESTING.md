@@ -31,8 +31,8 @@ Sanitizer builds use `-DYTCONV_SANITIZE=address,undefined` or `-DYTCONV_SANITIZE
 | Test | Purpose |
 |---|---|
 | `test_validation` | URL/ID table: watch, youtu.be, shorts, injection, foreign host, playlist, channel |
-| `test_process` | argv spawn, missing binary, non-zero exit, timeout kill; `ProcessLines.*` bound callback lines with the compiled `ytconv-output-writer` fixture (multi-megabyte newline-free output, giant line then progress, unterminated final line, throwing callback reaps the child, timeout, cancellation) |
-| `test_converter` | fake download/convert, temp cleanup, reuse, error mapping, audio vs video argv |
+| `test_process` | argv spawn, missing binary, non-zero exit, timeout kill; `ProcessLines.*` bound callback lines with the compiled `ytconv-output-writer` fixture (multi-megabyte newline-free output, giant line then progress, unterminated final line, throwing callback reaps the child, timeout, cancellation); `ProcessPipeline.*` pipes large streams, missing child, timeout, and cancellation |
+| `test_converter` | fake download/convert, temp cleanup, reuse, error mapping, audio vs video argv, optional streaming pipe (no source file, cached-source preference, failure classification) |
 | `test_media` | Real ffmpeg/ffprobe on locally generated media: MP3, WAV, MKV→MP4 remux, MP4 bypass, failed replacement. Skips only when the tools are absent; `YTCONV_REQUIRE_MEDIA_TESTS=1` turns that skip into a failure (CI sets it) |
 | `test_source_cache` | Leased generations survive eviction and refresh during an encode, TTL, cap order, all-leased pressure, oversized sources, failed refresh, extension changes, crashed downloads, two separate CLI processes |
 | `test_job_queue` | Per-job cancellation of shared operations (follower, original, MP3 vs shared WAV download, waiting job, all subscribers, queued, during encode, repeated, races, shutdown) and bounded subscriptions/history (sequential load, duplicate storm, TTL with an injected clock, count limit, config validation) |

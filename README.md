@@ -104,7 +104,9 @@ Finished files are `<output-dir>/<id>.<fmt>`. The absolute path is printed on su
 | WAV | audio-only selector then ffmpeg `pcm_s16le` | 44100 Hz, stereo |
 | MP4 | height-capped video+audio merge, max height 1080 | ffmpeg `-c copy`; remux skipped if already mp4 |
 
-ffmpeg always gets `-y -nostdin -hide_banner -loglevel error`.
+ffmpeg always gets `-y -nostdin -hide_banner -loglevel error`. With `YTCONV_STREAMING_PIPE=1` on
+POSIX, MP3/WAV work is streamed from yt-dlp into ffmpeg when no cached source exists; MP4 still
+uses a cached source file.
 
 ## Localhost API
 
@@ -190,6 +192,7 @@ Environment variables (see `.env.example`; `.env` files are not loaded automatic
 | `YTCONV_REUSE_COMPLETED` | `1` | `0` re-encodes even when the output exists |
 | `YTCONV_SOURCE_CACHE_TTL_SEC` | `86400` | Reuse a downloaded source for this many seconds |
 | `YTCONV_SOURCE_CACHE_MAX_BYTES` | `10G` | Evict oldest cached sources above this size (`0` = unlimited) |
+| `YTCONV_STREAMING_PIPE` | unset | POSIX only: pipe audio downloads directly to ffmpeg; skips source-cache writes and cross-format download sharing |
 | `YTCONV_YT_DLP` / `YTCONV_FFMPEG` | `yt-dlp` / `ffmpeg` | Binary paths (tests use fakes) |
 | `YTCONV_API_KEY` | empty | Required for remote bind |
 | `YTCONV_ALLOW_REMOTE` | unset | Must be `1` to bind all interfaces |

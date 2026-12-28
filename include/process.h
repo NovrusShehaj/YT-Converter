@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -44,7 +45,23 @@ struct RunResult {
     std::size_t peak_line_bytes = 0;
 };
 
+struct PipelineResult {
+    RunResult first;
+    RunResult second;
+    std::uint64_t first_ms = 0;
+    std::uint64_t second_ms = 0;
+    bool first_started = false;
+    bool second_started = false;
+};
+
 RunResult run(const std::vector<std::string>& argv, const RunOptions& options = {});
+// Runs `first` with stdout connected directly to `second`'s stdin (no filesystem and no shell).
+// stdio redirects other than that pipe follow each RunOptions. POSIX only; Windows returns a
+// BinaryNotFound result because the streaming pipeline is not implemented there.
+PipelineResult runPipeline(const std::vector<std::string>& first_argv,
+                           const RunOptions& first_options,
+                           const std::vector<std::string>& second_argv,
+                           const RunOptions& second_options);
 void requestShutdown();
 bool shutdownRequested();
 void resetShutdownForTests();

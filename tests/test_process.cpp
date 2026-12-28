@@ -233,3 +233,56 @@ TEST(ProcessLines, ProgressLinesAreDelivered) {
     ASSERT_EQ(lines.lines.size(), 1u);
     EXPECT_EQ(lines.lines[0], "[download]  50.0% of ~100MB");
 }
+
+#ifndef _WIN32
+TEST(ProcessPipeline, StreamsLargeDataWithoutDeadlock) {
+    const auto dir = makeTestDir();
+    const auto saved = dir / "saved.bin";
+    yt::process::RunOptions options;
+    options.timeout_ms = 30000;
+    const auto result = yt::process::runPipeline(writer({"out:1048576:Q"}), options,
+                                                 writer({"save:" + saved.string()}), options);
+    EXPECT_EQ(result.first.exit_code, 0);
+    EXPECT_EQ(result.second.exit_code, 0);
+    EXPECT_TRUE(result.first_started);
+    EXPECT_TRUE(result.second_started);
+    EXPECT_GT(result.first_ms, 0u);
+    EXPECT_GT(result.second_ms, 0u);
+    EXPECT_EQ(std::filesystem::file_size(saved), 1048576u);
+}
+
+TEST(ProcessPipeline, MissingSecondBinaryIsNotFound) {
+    yt::process::RunOptions options;
+    options.timeout_ms = 5000;
+    const auto result =
+        yt::process::runPipeline(writer({"out:10:A"}), options, {"/no/such/ffmpeg"}, options);
+    EXPECT_TRUE(result.second.not_found);
+    EXPECT_EQ(result.second.exit_code, 127);
+}
+
+TEST(ProcessPipeline, TimeoutStopsBothChildren) {
+    const auto dir = makeTestDir();
+    const auto saved = dir / "saved.bin";
+    yt::process::RunOptions options;
+    options.timeout_ms = 400;
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = yt::process::runPipeline(writer({"spam:Z"}), options,
+                                                 writer({"save:" + saved.string()}), options);
+    EXPECT_TRUE(result.first.timed_out);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(5));
+}
+
+TEST(ProcessPipeline, CancellationStopsBothChildren) {
+    const auto dir = makeTestDir();
+    const auto saved = dir / "saved.bin";
+    yt::process::RunOptions options;
+    options.timeout_ms = 5000;
+    options.cancel = std::make_shared<std::atomic<bool>>(true);
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = yt::process::runPipeline(writer({"spam:Z"}), options,
+                                                 writer({"save:" + saved.string()}), options);
+    EXPECT_TRUE(result.first.canceled);
+    EXPECT_TRUE(result.second.canceled);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(5));
+}
+#endif

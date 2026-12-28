@@ -6,6 +6,7 @@
 //   spam:C       write byte C to stdout forever (until killed)
 //   sleep:MS     sleep for MS milliseconds
 //   pidfile:PATH write this process ID to PATH
+//   save:PATH    copy stdin to PATH
 //   exit:CODE    exit immediately with CODE
 #include <chrono>
 #include <cstdio>
@@ -64,6 +65,20 @@ int main(int argc, char* argv[]) {
             std::this_thread::sleep_for(std::chrono::milliseconds(std::stoll(rest)));
         } else if (verb == "pidfile") {
             std::ofstream(rest) << YTCONV_GETPID() << '\n';
+        } else if (verb == "save") {
+            std::FILE* out = std::fopen(rest.c_str(), "wb");
+            if (out == nullptr) {
+                return 2;
+            }
+            char block[65536];
+            std::size_t n = 0;
+            while ((n = std::fread(block, 1, sizeof(block), stdin)) > 0) {
+                if (std::fwrite(block, 1, n, out) != n) {
+                    std::fclose(out);
+                    return 3;
+                }
+            }
+            std::fclose(out);
         } else if (verb == "exit") {
             return std::atoi(rest.c_str());
         } else {

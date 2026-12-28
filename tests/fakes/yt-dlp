@@ -37,6 +37,15 @@ if [[ -n "${YTCONV_FAKE_SLEEP:-}" ]]; then
   sleep "$YTCONV_FAKE_SLEEP"
 fi
 
+if [[ "$out" == "-" ]]; then
+  if [[ -n "${YTCONV_FAKE_SOURCE:-}" ]]; then
+    cat -- "$YTCONV_FAKE_SOURCE"
+  else
+    printf '%s' "${YTCONV_FAKE_CONTENT:-FAKE}"
+  fi
+  exit 0
+fi
+
 if [[ -n "$out" ]]; then
   mkdir -p -- "$(dirname -- "$out")"
   ext="${YTCONV_FAKE_EXT:-mp4}"

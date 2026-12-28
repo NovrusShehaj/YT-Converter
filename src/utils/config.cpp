@@ -191,6 +191,7 @@ Config loadConfigFromEnv() {
     config.source_cache_ttl_sec =
         envInt("YTCONV_SOURCE_CACHE_TTL_SEC", config.source_cache_ttl_sec, 0, 86400 * 30);
     config.sync_conversions = envFlag("YTCONV_SYNC_CONVERSIONS");
+    config.streaming_pipe = envFlag("YTCONV_STREAMING_PIPE");
     config.child_timeout_sec =
         envInt("YTCONV_CHILD_TIMEOUT_SEC", config.child_timeout_sec, 1, 86400);
     config.download_timeout_sec =

@@ -44,6 +44,8 @@ Eviction (`SourceCache::maintain`, run after each download and after each lease 
 
 Lock order: the cache metadata lock is only held for directory operations and never while running a child, waiting on a shared download, or holding a queue lock. A per-output writer lock (`cache/locks/<id>.<fmt>.lock`, cancellation-aware) is the only lock held across a child (the encode), so competing writers to one output are serialized across threads and processes.
 
+With `YTCONV_STREAMING_PIPE=1` on POSIX, an MP3/WAV conversion that has no fresh cached source runs `yt-dlp` and `ffmpeg` in an in-process pipeline (`process::runPipeline`: yt-dlp stdout is ffmpeg stdin) instead of writing a source file. The same job/writer locks, atomic partial output, timeouts, cancellation and error classification apply. Streaming deliberately trades source-cache publication and cross-format/parallel download sharing for less disk I/O; a fresh cached source is still preferred when present, and the result reports `source_bytes=0` because no source file is retained. The pipeline is POSIX-only; Windows settings fall back to the file path.
+
 ## Process execution
 
 `src/utils/process.cpp` uses `posix_spawnp` (Linux/macOS) with a new process group, stdin from `/dev/null`, bounded stdout/stderr capture, and a deadline. Timeout or API/CLI shutdown sends SIGTERM/SIGKILL to the group. Windows uses `CreateProcessW` without `cmd.exe`.

@@ -126,3 +126,11 @@ TEST(Config, ValidatesMp3Bitrate) {
     setVar("YTCONV_MP3_BITRATE", "999k");
     EXPECT_THROW(yt::loadConfigFromEnv(), yt::Error);
 }
+
+TEST(Config, ReadsStreamingPipeFlag) {
+    setVar("YTCONV_STREAMING_PIPE", "1");
+    struct Guard {
+        ~Guard() { clearVar("YTCONV_STREAMING_PIPE"); }
+    } guard;
+    EXPECT_TRUE(yt::loadConfigFromEnv().streaming_pipe);
+}
