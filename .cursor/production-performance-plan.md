@@ -11,10 +11,8 @@ Done in code, with unit coverage for the converter, process, and config pieces:
 - Bounded job queue, `202` plus job status, per-job cancel (SIGTERM, then SIGKILL after 2 seconds), request-id allowlist, 8 KB body cap
 - Cached readiness checks, multi-stage image with the API binaries copied into the runtime stage, manual timing workflow
 
-Still deferred on purpose, because the plan says not to do them without timing evidence or because they do not change conversion speed:
+Still deferred on purpose, because they do not change conversion speed:
 
-- T14 / F12 streaming pipe
-- F13 MP3 bitrate knob
 - F15 ccache in CI
 
 Unit tests covering the converter, process runner, source cache, and job queue passed here (39 tests). The HTTP tests in `tests/test_api.cpp` still need cpprestsdk, which is not installed in this workspace, so those were not executed here.
@@ -45,6 +43,22 @@ Workspace: `/home/nov/Github/YT-Converter`
 Branch: `dev/api-improvements`  
 HEAD: `03363e0e771a8aec09f605e9ed6fd3daf1db4d86`  
 Remote: `https://github.com/NovrusShehaj/YT-Converter.git`
+
+## Follow-up (2026-12-28)
+
+- **F12 (opt-in streaming pipe):** `YTCONV_STREAMING_PIPE=1` (POSIX only) pipes yt-dlp audio
+  directly into ffmpeg via `process::runPipeline` when no fresh cached source exists. It skips
+  source-cache publication and cross-format download sharing and reports `source_bytes=0`;
+  covered by `ConverterTest.Streaming*`, `ProcessPipeline.*`, and `MetricsTest.Streaming*`.
+  It remains off by default; live timing is still needed to decide whether to enable it.
+- **F13 (MP3 bitrate):** `YTCONV_MP3_BITRATE` / `--mp3-bitrate` accepts `128k`, `160k`, `192k`,
+  `256k`, `320k` (default `192k`), and audio encodes pass `-threads 0`. Covered by
+  `Config.ValidatesMp3Bitrate`, `Cli.RejectsInvalidMp3Bitrate`, and
+  `ConverterTest.Mp3BitrateAndEncodeThreadsAreConfigured`.
+- **Live timing workflow:** `workflow_dispatch` accepts `video_url` (or `TEST_VIDEO_URL`) and
+  `yt_dlp_version`; it uses `tests/live_timing.py` and still requires an operator-supplied URL.
+- **Windows:** the CLI builds and smoke-tests on MSVC in CI (`windows-cli`); the API, request
+  gate, and shell-script test suite remain POSIX-only/unsupported on Windows.
 
 This plan replaces the older audit in `.cursor/production-readiness-plan.md`. That document describes a tree that used `system()`, accepted unanchored URLs, and had no tests. Those issues are already fixed in the current sources. Do not re-implement that plan.
 
@@ -296,7 +310,7 @@ Lock only the singleflight map and the final rename. Do not hold a mutex across 
 
 A pipe (`yt-dlp -o -` into `ffmpeg -i pipe:0`) removes the source file for MP3/WAV. It also removes resume, makes progress parsing depend on stderr, and complicates timeout and partial failure. Do this only after F03, F04, and F06 are measured. If NVMe time in the source write is under about 10% of job time, skip the pipe.
 
-⏸ **NOT STARTED** — Deferred. Pending timing data from T13 to determine if source write is >10% of job time.
+✅ **COMPLETED (opt-in)** — `YTCONV_STREAMING_PIPE=1` on POSIX; default off pending live timing evidence. See Follow-up (2026-12-28).
 
 ### F13 — Encode preset is fixed and single-purpose
 
@@ -307,7 +321,7 @@ MP3 always uses `libmp3lame` at 192 kbps (`converter.cpp`). LAME is mostly one c
 
 Later, add `YTCONV_MP3_BITRATE` (default `192k`, allow `128k` and `160k`) so a caller can trade size and encode time explicitly. Pass `-threads 0` only on the encode path; it does not change `-c copy`.
 
-⏸ **NOT STARTED** — Deferred. Low priority, single-core LAME is acceptable for current use case.
+✅ **COMPLETED** — `YTCONV_MP3_BITRATE` / `--mp3-bitrate` with `-threads 0` on audio encodes. See Follow-up (2026-12-28).
 
 ### F14 — Image and dependency freshness
 
