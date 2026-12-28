@@ -457,10 +457,12 @@ void convertMedia(const ConversionRequest& request, const fs::path& source,
         source.string(),
     };
     if (request.format == "mp3") {
-        argv.insert(argv.end(),
-                    {"-vn", "-ar", "44100", "-ac", "2", "-b:a", "192k", "-codec:a", "libmp3lame"});
+        const std::string bitrate = normalizeMp3Bitrate(request.config.mp3_bitrate);
+        argv.insert(argv.end(), {"-vn", "-ar", "44100", "-ac", "2", "-b:a", bitrate, "-codec:a",
+                                 "libmp3lame", "-threads", "0"});
     } else if (request.format == "wav") {
-        argv.insert(argv.end(), {"-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2"});
+        argv.insert(argv.end(),
+                    {"-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", "-threads", "0"});
     } else {
         argv.insert(argv.end(), {"-c", "copy"});
     }

@@ -86,6 +86,7 @@ Examples:
 | `--output-dir DIR` | Finished files go here (default `./output`) |
 | `--format FMT` | `mp3`, `mp4`, or `wav` |
 | `--quality N` | Max mp4 height (default 1080) |
+| `--mp3-bitrate RATE` | MP3 bitrate: `128k`, `160k`, `192k`, `256k`, `320k` (default 192k) |
 | `--force` | Re-encode and replace `<id>.<fmt>` (a fresh cached source is allowed) |
 | `--refresh` | Download a new source, then replace `<id>.<fmt>` |
 | `--no-unicode` | ASCII status markers |
@@ -99,7 +100,7 @@ Finished files are `<output-dir>/<id>.<fmt>`. The absolute path is printed on su
 
 | Format | Tooling | Notes |
 |---|---|---|
-| MP3 | audio-only selector then ffmpeg `libmp3lame` | 44100 Hz, stereo, 192 kbps |
+| MP3 | audio-only selector then ffmpeg `libmp3lame` | 44100 Hz, stereo, 192 kbps by default (`YTCONV_MP3_BITRATE`) |
 | WAV | audio-only selector then ffmpeg `pcm_s16le` | 44100 Hz, stereo |
 | MP4 | height-capped video+audio merge, max height 1080 | ffmpeg `-c copy`; remux skipped if already mp4 |
 
@@ -181,6 +182,7 @@ Environment variables (see `.env.example`; `.env` files are not loaded automatic
 | `YTCONV_CHILD_TIMEOUT_SEC` | `900` | Legacy; use `YTCONV_DOWNLOAD_TIMEOUT_SEC` and `YTCONV_CONVERT_TIMEOUT_SEC` |
 | `YTCONV_DOWNLOAD_TIMEOUT_SEC` | `600` | yt-dlp timeout |
 | `YTCONV_CONVERT_TIMEOUT_SEC` | `300` | ffmpeg timeout |
+| `YTCONV_MP3_BITRATE` | `192k` | MP3 bitrate: `128k`, `160k`, `192k`, `256k`, `320k` |
 | `YTCONV_CONCURRENT_FRAGMENTS` | `4` | yt-dlp fragment concurrency |
 | `YTCONV_FRAGMENT_RETRIES` | `10` | yt-dlp fragment retries |
 | `YTCONV_READY_TTL_SEC` | `60` | Readiness probe cache TTL |

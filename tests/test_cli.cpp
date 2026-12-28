@@ -20,3 +20,14 @@ TEST(Cli, RejectsInvalidQualityBeforeCheckingTools) {
         EXPECT_NE(result.stderr_text.find("quality"), std::string::npos) << value;
     }
 }
+
+TEST(Cli, RejectsInvalidMp3Bitrate) {
+    yt::process::resetShutdownForTests();
+    yt::process::RunOptions options;
+    options.timeout_ms = 5000;
+    const auto result = yt::process::run({YTCONV_CLI_PATH, "--mp3-bitrate", "999k",
+                                          "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "mp3"},
+                                         options);
+    EXPECT_EQ(result.exit_code, 2);
+    EXPECT_NE(result.stderr_text.find("YTCONV_MP3_BITRATE"), std::string::npos);
+}

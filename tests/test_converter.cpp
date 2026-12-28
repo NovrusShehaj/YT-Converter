@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <thread>
@@ -154,6 +155,33 @@ TEST_F(ConverterTest, EachFormatSelectsItsMuxer) {
         EXPECT_EQ(args[args.size() - 3], "-f") << format;
         EXPECT_EQ(args[args.size() - 2], format) << format;
     }
+}
+
+TEST_F(ConverterTest, Mp3BitrateAndEncodeThreadsAreConfigured) {
+    yt::converter::ConversionRequest request;
+    request.url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    request.format = "mp3";
+    request.config = testConfig(output_, fakePath("yt-dlp"), fakePath("ffmpeg"));
+    request.config.mp3_bitrate = "128k";
+    yt::converter::processVideo(request);
+    const auto mp3Args = readLines(output_ / "ffmpeg.argv");
+    const auto bitrate = std::find(mp3Args.begin(), mp3Args.end(), "-b:a");
+    ASSERT_NE(bitrate, mp3Args.end());
+    ASSERT_NE(std::next(bitrate), mp3Args.end());
+    EXPECT_EQ(*std::next(bitrate), "128k");
+    EXPECT_NE(std::find(mp3Args.begin(), mp3Args.end(), "-threads"), mp3Args.end());
+
+    request.config.force = true;
+    request.config.mp3_bitrate = "invalid";
+    EXPECT_THROW(yt::converter::processVideo(request), yt::Error);
+
+    setenv("YTCONV_FAKE_EXT", "webm", 1);
+    request.format = "mp4";
+    request.config.force = false;
+    EXPECT_NO_THROW(yt::converter::processVideo(request));
+    const auto mp4Args = readLines(output_ / "ffmpeg.argv");
+    EXPECT_EQ(std::find(mp4Args.begin(), mp4Args.end(), "-threads"), mp4Args.end());
+    unsetenv("YTCONV_FAKE_EXT");
 }
 
 TEST_F(ConverterTest, TimeoutIsClassified) {

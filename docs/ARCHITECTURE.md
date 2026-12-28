@@ -52,7 +52,8 @@ Every retained output buffer is bounded. Captured text keeps the last `max_outpu
 
 yt-dlp flags include `--no-playlist`, `--newline`, `--socket-timeout`, `--max-filesize`, `--retries`, `--concurrent-fragments`, `--fragment-retries`, `--retry-sleep`, `--cache-dir`, `--no-mtime`, and `--merge-output-format mp4` for MP4. Audio formats use an audio-only selector (`ba[ext=m4a]/ba[ext=webm]/ba[ext=opus]/ba[acodec!=none]`) with no combined-format fallback. MP4 uses a height-capped mp4+m4a selector.
 
-ffmpeg flags include `-y -nostdin -hide_banner -loglevel error`.
+ffmpeg flags include `-y -nostdin -hide_banner -loglevel error`. Audio encodes also pass
+`-threads 0`; MP3 bitrate comes from `YTCONV_MP3_BITRATE` (default 192k, allowed 128k/160k/192k/256k/320k).
 
 ## Concurrency and shutdown
 

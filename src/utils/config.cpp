@@ -129,6 +129,18 @@ int64_t parseHumanSize(const std::string& value) {
     }
 }
 
+std::string normalizeMp3Bitrate(const std::string& value) {
+    std::string normalized = trimCopy(value);
+    std::transform(normalized.begin(), normalized.end(), normalized.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (normalized == "128k" || normalized == "160k" || normalized == "192k" ||
+        normalized == "256k" || normalized == "320k") {
+        return normalized;
+    }
+    throw Error(ErrorCode::ConfigError,
+                "YTCONV_MP3_BITRATE must be 128k, 160k, 192k, 256k, or 320k");
+}
+
 bool isLoopbackBind(const std::string& bind) {
     return bind == "127.0.0.1" || bind == "localhost" || bind == "::1";
 }
@@ -198,6 +210,8 @@ Config loadConfigFromEnv() {
         envInt("YTCONV_CONCURRENT_FRAGMENTS", config.concurrent_fragments, 1, 16);
     config.fragment_retries = envInt("YTCONV_FRAGMENT_RETRIES", config.fragment_retries, 0, 100);
     config.max_height = envInt("YTCONV_MAX_HEIGHT", config.max_height, 144, 4320);
+    config.mp3_bitrate =
+        normalizeMp3Bitrate(trimCopy(envOr("YTCONV_MP3_BITRATE", config.mp3_bitrate)));
     config.cache_dir = trimCopy(envOr("YTCONV_CACHE_DIR", config.cache_dir));
     const std::string cacheMax = trimCopy(envOr("YTCONV_SOURCE_CACHE_MAX_BYTES", ""));
     if (!cacheMax.empty()) {

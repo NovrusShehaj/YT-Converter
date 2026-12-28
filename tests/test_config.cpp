@@ -116,3 +116,13 @@ TEST(Config, SourceCacheZeroDisablesTheCap) {
     const yt::Config config = yt::loadConfigFromEnv();
     EXPECT_EQ(config.source_cache_max_bytes, 0);
 }
+
+TEST(Config, ValidatesMp3Bitrate) {
+    setVar("YTCONV_MP3_BITRATE", "160K");
+    struct Guard {
+        ~Guard() { clearVar("YTCONV_MP3_BITRATE"); }
+    } guard;
+    EXPECT_EQ(yt::loadConfigFromEnv().mp3_bitrate, "160k");
+    setVar("YTCONV_MP3_BITRATE", "999k");
+    EXPECT_THROW(yt::loadConfigFromEnv(), yt::Error);
+}

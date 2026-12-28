@@ -265,6 +265,7 @@ All responses include `Cache-Control: no-store`. There is no `Access-Control-All
 | `YTCONV_JOB_HISTORY_TTL_SEC` | `3600` | Lifetime of a terminal job snapshot after it finished |
 | `YTCONV_DOWNLOAD_TIMEOUT_SEC` | `600` | yt-dlp timeout |
 | `YTCONV_CONVERT_TIMEOUT_SEC` | `300` | ffmpeg timeout |
+| `YTCONV_MP3_BITRATE` | `192k` | MP3 bitrate: `128k`, `160k`, `192k`, `256k`, `320k` |
 | `YTCONV_CONCURRENT_FRAGMENTS` | `4` | yt-dlp fragment concurrency |
 | `YTCONV_FRAGMENT_RETRIES` | `10` | yt-dlp fragment retries |
 | `YTCONV_READY_TTL_SEC` | `60` | Readiness probe cache TTL |

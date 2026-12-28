@@ -48,6 +48,7 @@ void printUsage(const char* programName, bool unicode) {
         << "  -o, --output-dir D  Directory for finished files (default: ./output)\n"
         << "  -f, --format FMT    Output format\n"
         << "      --quality N     Max video height for mp4 (default: 1080)\n"
+        << "      --mp3-bitrate R MP3 bitrate: 128k, 160k, 192k, 256k, 320k (default: 192k)\n"
         << "      --force         Re-encode and replace the output (cached source allowed)\n"
         << "      --refresh       Download a new source, then replace the output\n"
         << "      --no-unicode    Use ASCII status markers\n"
@@ -101,6 +102,13 @@ int main(int argc, char* argv[]) {
                 return 2;
             }
             config.max_height = quality;
+        } else if (arg == "--mp3-bitrate") {
+            try {
+                config.mp3_bitrate = yt::normalizeMp3Bitrate(requireValue(arg));
+            } catch (const yt::Error& error) {
+                std::cerr << error.message() << '\n';
+                return 2;
+            }
         } else if (arg == "--force") {
             config.force = true;
         } else if (arg == "--refresh") {
