@@ -125,8 +125,8 @@ First request for a new video returns 202 `queued`:
 {
   "status": "queued",
   "error_code": "ok",
-  "job_id": "dQw4w9WgXcQ-mp3",
-  "status_url": "/v1/jobs/dQw4w9WgXcQ-mp3"
+  "job_id": "dQw4w9WgXcQ-mp3-1a2b3c4d5e6f7081",
+  "status_url": "/v1/jobs/dQw4w9WgXcQ-mp3-1a2b3c4d5e6f7081"
 }
 ```
 
@@ -186,12 +186,16 @@ Environment variables (see `.env.example`; `.env` files are not loaded automatic
 | `YTCONV_READY_TTL_SEC` | `60` | Readiness probe cache TTL |
 | `YTCONV_CACHE_DIR` | `<output>/cache/ytdlp` | yt-dlp metadata cache. A relative path is under the output root |
 | `YTCONV_REUSE_COMPLETED` | `1` | `0` re-encodes even when the output exists |
+| `YTCONV_SOURCE_CACHE_TTL_SEC` | `86400` | Reuse a downloaded source for this many seconds |
+| `YTCONV_SOURCE_CACHE_MAX_BYTES` | `10G` | Evict oldest cached sources above this size (`0` = unlimited) |
 | `YTCONV_YT_DLP` / `YTCONV_FFMPEG` | `yt-dlp` / `ffmpeg` | Binary paths (tests use fakes) |
 | `YTCONV_API_KEY` | empty | Required for remote bind |
 | `YTCONV_ALLOW_REMOTE` | unset | Must be `1` to bind all interfaces |
 | `YTCONV_LOG_URLS` | unset | Log reconstructed URLs at DEBUG only |
 
-INFO logs use `request_id` and `video_id`, not the user URL.
+INFO logs use `request_id` and `video_id`, not the user URL. `.env.example` and
+[docs/API.md](docs/API.md#configuration) list the remaining knobs (request intake limits, file size,
+height, retries).
 
 ## Docker
 
