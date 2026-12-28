@@ -49,7 +49,7 @@ Test inventory at the verified commit: 99 core tests (`yt-converter-tests`), 5 r
 | Sanitizers | **Verified locally** | ASan+UBSan (leak detection on), full suite including API: 6/6. One UBSan `vptr` report inside cpprestsdk's own `bytestream::open_istream` is suppressed by `tests/sanitizers/ubsan.supp` (cpprest's `Concurrency` namespace only). TSan on the core (queue, single-flight, cache, process, metrics, reuse policy): 5/5, no reports. |
 | Windows | **Not supported; unverified** | The API's request gate is POSIX-only, and the Windows paths in `process.cpp` and `file_lock.cpp` are not compiled or tested anywhere. README and ARCHITECTURE state this. |
 | Timing | **Pending manual run** | `.github/workflows/integration.yml` (manual dispatch only) logs `download_ms`, `convert_ms`, `source_bytes`, `output_bytes`, and the matching metrics, and checks for a non-empty output. It was not run; PR tests make no YouTube requests. |
-| Re-review | **Pending** | Needs an independent review of the final diff against current `origin/main`. The implementer's self-review fixed two issues (`678dddb`) but is not independent. |
+| Re-review | **Audit re-review completed 2026-12-28** | Independent audit of the final diff against `origin/main` found the macOS test race (fixed by `462733b`), confirmed the required CI gates pass, and proposed additional input-validation hardening in a separate PR. No remaining merge blockers were found in this diff. |
 
 ## CI gates that produce the pending evidence
 
@@ -57,8 +57,8 @@ Workflow `Build`: `build` (Ubuntu and macOS × Debug and Release, requires the A
 and media tests in `ctest -N`, `YTCONV_REQUIRE_MEDIA_TESTS=1`), `clean-checkout`, `sanitizers`
 (ASan+UBSan, TSan), and `container`, all required by `build-status`. Workflow `Code Quality`:
 `clang-format`, `no-shell-spawn`, `clang-tidy`, and `compiler-warnings` (GCC and Clang
-`-Werror`), all required by `quality-summary`. These were not run for this commit because the
-branch has not been pushed.
+`-Werror`), all required by `quality-summary`. Run 2 below records every required gate passing;
+the operator-run live timing workflow remains pending.
 
 ## CI run 1 (`bd17842`, run 36952345810 / 36952345821)
 
@@ -75,16 +75,18 @@ Failed, and fixed in the following commit:
 | clang-tidy | clang-tidy 18 reports `bugprone-unchecked-optional-access` after an explicit check (newer versions do not) | The optional was removed. Clean with Ubuntu's clang-tidy 18.1.3 in a 24.04 rootfs, the CI tool. |
 | cppcheck (advisory) | Two performance findings | Fixed (`const&` parameter, `resize` instead of `substr`) |
 
-## CI run 2 (`462733b`, run 52398110293 / 52398110423)
+## CI run 2 (`462733b` first attempt, `62d27f6` rerun; runs 52399962461 / 52399962515)
 
-Passed on GitHub Actions: Ubuntu Debug and Release builds with API, API, and media tests;
-macOS Debug and Release builds with API, API, and media tests; the clean-checkout gate; the
-container job; clang-format; compiler warnings; no-shell-spawn; clang-tidy.
+All required GitHub Actions gates passed on `62d27f6` (and its PR event runs 52399987801 /
+52399987764): Ubuntu and macOS Debug and Release builds with API, API, and media tests
+(`YTCONV_REQUIRE_MEDIA_TESTS=1`); clean-checkout; container build plus image smoke test as UID
+10001 and Compose test; ASan+UBSan; TSan; clang-format; compiler warnings with GCC and Clang
+`-Werror`; no-shell-spawn; and clang-tidy.
 
-The sanitizer jobs were cancelled on the first attempt because their `Install dependencies` step
-stalled for about ten minutes on the runner before any repository step ran. A rerun was triggered;
-its result is recorded in the next update. See `CI run 1` above for the local sanitizer evidence
-and the test-race fix.
+The sanitizer jobs on the first attempt (`462733b`) were cancelled because their
+`Install dependencies` step stalled for about ten minutes on the runner before any repository
+step ran. The rerun on `62d27f6` passed both sanitizer suites. See `CI run 1` above for the
+local sanitizer evidence and test-race reproduction.
 
 ## Commits
 
