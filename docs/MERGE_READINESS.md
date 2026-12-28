@@ -5,9 +5,10 @@ This records the evidence for the remediation in `.agents/merge-readiness-remedi
 listed as pending, never as verified.
 
 - Branch: `dev/api-improvements`
-- Code commit verified: `678dddbc0bb883f12c7a2ea3b559b5c8726fca48` (later commits change documentation only)
+- Code commit verified: `678dddbc0bb883f12c7a2ea3b559b5c8726fca48` (remediation); portability and
+  test-race fixes in `62f38ab` and `462733b`; later commits change documentation only
 - Review baseline: `d703487`; main baseline: `03363e0`
-- Date: 2026-10-01
+- Date: 2026-10-01; audit update: 2026-12-28
 
 ## Local platform
 
@@ -32,7 +33,7 @@ Test inventory at the verified commit: 99 core tests (`yt-converter-tests`), 5 r
 | Clean checkout | **Verified locally** | `git archive HEAD` into a different absolute directory, then configure in `build/` and build Debug and Release with `BUILD_API=ON`. Both build, and `ctest` passes 6/6 in each. `git ls-files` contains no `build/`, `CMakeCache.txt`, or `CMakeFiles/` entries. |
 | Missing cpprestsdk | **Verified locally** | `cmake -DBUILD_API=ON -DCMAKE_DISABLE_FIND_PACKAGE_cpprestsdk=ON` fails with "BUILD_API=ON requires cpprestsdk". `-DBUILD_API=OFF` builds the CLI. |
 | Core and API, Linux | **Verified locally** | Debug and Release with `BUILD_API=ON`; HTTP tests built as `yt-converter-api-tests` and executed (25/25). The full suite also passed 3 consecutive repeats (`ctest --repeat until-fail:3`, Release `-Werror`). |
-| Core and API, macOS | **Failed CI run 1 (compile); fix pending CI** | Not runnable here. Homebrew's `cpprestsdk` 2.10.19 is bottled for current macOS but deprecated (upstream archived) and depends on Boost 1.92. The CI `build` job on `macos-latest` is the evidence. |
+| Core and API, macOS | **Verified on CI run 2 and locally** | `62f38ab` fixed the macOS build (`SOCK_CLOEXEC`/`accept4`/`MSG_NOSIGNAL`). Local Debug and Release builds with AppleClang 21, Homebrew cpprestsdk 2.10.19/Boost 1.92, all 6 CTest targets passing (2026-12-28). CI `build` jobs on `macos-latest` (Debug and Release) passed in run 52398110293. The flaky `ApiTest.JobRoutesEnforceConfiguredApiKey` failure was a test race (`462733b`): the test polled job status `running`, which is set just before the fake child writes its marker, then asserted the marker immediately. It now waits on the marker with `waitUntil`. |
 | Formatting | **Verified locally** | `.clang-format` parses (`--dump-config`); `clang-format 18.1.8 --dry-run -Werror` passes on every tracked C++ file. |
 | Compiler warnings | **Verified locally** | GCC and Clang Debug builds with `-DYTCONV_WERROR=ON` (API and tests) succeed. |
 | Static analysis | **Verified locally** | `clang-tidy -p build` over `src/*.cpp` with the checked-in `.clang-tidy` (all findings are errors): 0 findings. CI uses Ubuntu's clang-tidy. cppcheck and flawfinder are advisory only. |
@@ -74,6 +75,17 @@ Failed, and fixed in the following commit:
 | clang-tidy | clang-tidy 18 reports `bugprone-unchecked-optional-access` after an explicit check (newer versions do not) | The optional was removed. Clean with Ubuntu's clang-tidy 18.1.3 in a 24.04 rootfs, the CI tool. |
 | cppcheck (advisory) | Two performance findings | Fixed (`const&` parameter, `resize` instead of `substr`) |
 
+## CI run 2 (`462733b`, run 52398110293 / 52398110423)
+
+Passed on GitHub Actions: Ubuntu Debug and Release builds with API, API, and media tests;
+macOS Debug and Release builds with API, API, and media tests; the clean-checkout gate; the
+container job; clang-format; compiler warnings; no-shell-spawn; clang-tidy.
+
+The sanitizer jobs were cancelled on the first attempt because their `Install dependencies` step
+stalled for about ten minutes on the runner before any repository step ran. A rerun was triggered;
+its result is recorded in the next update. See `CI run 1` above for the local sanitizer evidence
+and the test-race fix.
+
 ## Commits
 
 | Commit | Package |
@@ -91,3 +103,5 @@ Failed, and fixed in the following commit:
 | `470b874` | R12: readiness invalidation and recovery |
 | `371db1e` | R3: runtime dependency closure, container smoke tests |
 | `678dddb` | Review hardening (publication record, accept backoff, sanitizer suppression) |
+| `62f38ab` | macOS portability fixes (`fcntl` close-on-exec, `SO_NOSIGPIPE`, `/bin/true`), shared-download test race |
+| `462733b` | Test race: wait for the fake download child before asserting job routes |
