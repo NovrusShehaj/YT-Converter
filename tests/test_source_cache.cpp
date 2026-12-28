@@ -2,7 +2,7 @@
 // barriers in the ffmpeg-copy fake, never by sleeps.
 #include "converter.h"
 #include "error.h"
-#include "process.h"
+#include "process_runner.h"
 #include "source_cache.h"
 #include "test_helpers.h"
 

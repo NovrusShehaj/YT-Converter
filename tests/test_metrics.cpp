@@ -4,7 +4,7 @@
 #include "error.h"
 #include "job_queue.h"
 #include "metrics.h"
-#include "process.h"
+#include "process_runner.h"
 #include "test_helpers.h"
 
 #include <gtest/gtest.h>

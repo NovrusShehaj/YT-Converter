@@ -4,7 +4,7 @@
 #include "file_lock.h"
 #include "logger.h"
 #include "metrics.h"
-#include "process.h"
+#include "process_runner.h"
 #include "singleflight.h"
 #include "source_cache.h"
 #include "validation.h"

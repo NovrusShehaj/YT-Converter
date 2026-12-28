@@ -4,7 +4,7 @@
 #include "api_app.h"
 #include "dependencies.h"
 #include "metrics.h"
-#include "process.h"
+#include "process_runner.h"
 #include "test_helpers.h"
 
 #include <cpprest/http_client.h>
