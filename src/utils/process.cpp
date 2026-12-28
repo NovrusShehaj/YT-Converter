@@ -982,7 +982,9 @@ PipelineResult runPipeline(const std::vector<std::string>& first_argv,
 #ifndef _WIN32
     return runPipelinePosix(first_argv, first_options, second_argv, second_options);
 #else
+    (void)first_argv;
     (void)first_options;
+    (void)second_argv;
     (void)second_options;
     result.first.not_found = true;
     result.first.exit_code = 127;

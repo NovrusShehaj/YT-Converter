@@ -18,6 +18,9 @@
 #include <string>
 #include <thread>
 #include <utility>
+#ifdef _WIN32
+#include <process.h>
+#endif
 #include <vector>
 
 namespace yt::jobs {
