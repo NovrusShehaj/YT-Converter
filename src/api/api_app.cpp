@@ -102,6 +102,27 @@ bool isLoopbackPeer(const std::string& peer) {
     return peer == "127.0.0.1" || peer == "::1" || peer == "::ffff:127.0.0.1";
 }
 
+std::string lowerAscii(std::string value) {
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return value;
+}
+
+std::string trimmedAscii(const std::string& value) {
+    const auto begin = value.find_first_not_of(" \t");
+    if (begin == std::string::npos) {
+        return {};
+    }
+    const auto end = value.find_last_not_of(" \t");
+    return value.substr(begin, end - begin + 1);
+}
+
+bool isJsonContentType(const std::string& value) {
+    const std::string type = lowerAscii(trimmedAscii(value));
+    const auto semicolon = type.find(';');
+    return trimmedAscii(type.substr(0, semicolon)) == "application/json";
+}
+
 std::string headerValue(const http_request& request, const char* name) {
     const auto& headers = request.headers();
     const auto key = toT(name);
@@ -343,7 +364,7 @@ class ApiServer::Impl {
     bool outputWritable() const {
         try {
             const std::string root = resolveOutputRoot(config.output_dir);
-            const auto probe = fs::path(root) / ".ytconv-write-test";
+            const auto probe = fs::path(root) / (".ytconv-write-test-" + makeRequestId());
             {
                 std::ofstream out(probe);
                 if (!out) {
@@ -351,7 +372,8 @@ class ApiServer::Impl {
                 }
                 out << "ok";
             }
-            fs::remove(probe);
+            std::error_code ec;
+            fs::remove(probe, ec);
             return true;
         } catch (...) {
             return false;
@@ -511,11 +533,7 @@ class ApiServer::Impl {
                 return;
             }
         }
-        utility::string_t contentType;
-        if (request.headers().has(U("Content-Type"))) {
-            contentType = request.headers().find(U("Content-Type"))->second;
-        }
-        if (contentType.find(U("application/json")) == utility::string_t::npos) {
+        if (!isJsonContentType(headerValue(request, "Content-Type"))) {
             replyJson(request, 400,
                       errorBody(ErrorCode::InvalidInput, "Content-Type must be application/json"));
             return;
@@ -579,12 +597,16 @@ class ApiServer::Impl {
             return;
         }
 
-        bool refresh = false;
-        if (body.has_field(U("refresh")) && body.at(U("refresh")).is_boolean()) {
-            refresh = body.at(U("refresh")).as_bool();
+        if ((body.has_field(U("refresh")) && !body.at(U("refresh")).is_boolean()) ||
+            (body.has_field(U("force")) && !body.at(U("force")).is_boolean())) {
+            replyJson(request, 400,
+                      errorBody(ErrorCode::InvalidInput,
+                                "JSON fields refresh and force must be booleans"));
+            return;
         }
+        const bool refresh = body.has_field(U("refresh")) && body.at(U("refresh")).as_bool();
         bool force = config.force;
-        if (body.has_field(U("force")) && body.at(U("force")).is_boolean()) {
+        if (body.has_field(U("force"))) {
             force = body.at(U("force")).as_bool();
         }
 

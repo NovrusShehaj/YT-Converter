@@ -97,3 +97,22 @@ TEST(Config, ParsesHumanFilesizePowersOf1000) {
     EXPECT_EQ(yt::parseHumanSize("1MB"), 1000 * 1000);
     EXPECT_EQ(yt::parseHumanSize("1GB"), 1000 * 1000 * 1000);
 }
+
+TEST(Config, RejectsTrailingCharactersAndOverflow) {
+    setVar("YTCONV_MAX_CONCURRENT", "2x");
+    struct Guard {
+        ~Guard() { clearVar("YTCONV_MAX_CONCURRENT"); }
+    } guard;
+    EXPECT_THROW(yt::loadConfigFromEnv(), yt::Error);
+    EXPECT_THROW(yt::parseHumanSize("999999999999999999G"), yt::Error);
+    EXPECT_THROW(yt::parseHumanSize("10Mx"), yt::Error);
+}
+
+TEST(Config, SourceCacheZeroDisablesTheCap) {
+    setVar("YTCONV_SOURCE_CACHE_MAX_BYTES", "0");
+    struct Guard {
+        ~Guard() { clearVar("YTCONV_SOURCE_CACHE_MAX_BYTES"); }
+    } guard;
+    const yt::Config config = yt::loadConfigFromEnv();
+    EXPECT_EQ(config.source_cache_max_bytes, 0);
+}

@@ -80,7 +80,7 @@ A live download is optional and ToS-sensitive. After unit tests pass:
 ./build/yt2mp3-cli --output-dir ./output "https://www.youtube.com/watch?v=VIDEO_ID" mp3
 ```
 
-Confirm `./output/<id>.mp3` exists and `./output/jobs/` has no leftover `source.*` files.
+Confirm `./output/<id>.mp3` exists and no hidden `./output/.*.partial` files remain.
 
 The API:
 

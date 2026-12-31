@@ -58,8 +58,8 @@ Required header when an API key is configured: `X-Api-Key`.
 {
   "status": "queued",
   "error_code": "ok",
-  "job_id": "dQw4w9WgXcQ-mp3",
-  "status_url": "/v1/jobs/dQw4w9WgXcQ-mp3"
+  "job_id": "dQw4w9WgXcQ-mp3-1a2b3c4d5e6f7081",
+  "status_url": "/v1/jobs/dQw4w9WgXcQ-mp3-1a2b3c4d5e6f7081"
 }
 ```
 
@@ -67,7 +67,8 @@ When the output file already exists and completed-output reuse applies, the API 
 
 ### Reuse, `force`, and `refresh`
 
-Optional boolean body fields `force` and `refresh` select the policy. One rule is used everywhere
+Optional boolean body fields `force` and `refresh` select the policy (non-boolean values are
+rejected with 400 `invalid_input`). One rule is used everywhere
 (HTTP fast path, queue, converter, CLI): completed-output reuse requires `YTCONV_REUSE_COMPLETED`
 (default on), `force=false`, `refresh=false`, and a usable output file.
 
@@ -98,7 +99,7 @@ Sharing and ordering rules:
 
 ```json
 {
-  "job_id": "dQw4w9WgXcQ-mp3-1a2b3c4d",
+  "job_id": "dQw4w9WgXcQ-mp3-1a2b3c4d5e6f7081",
   "video_id": "dQw4w9WgXcQ",
   "status": "succeeded",
   "stage": "done",
@@ -156,7 +157,7 @@ work later succeeds. A second `DELETE` of a finished job returns 409.
 
 ```json
 {
-  "job_id": "dQw4w9WgXcQ-mp3",
+  "job_id": "dQw4w9WgXcQ-mp3-1a2b3c4d5e6f7081",
   "status": "canceled"
 }
 ```
@@ -269,7 +270,7 @@ All responses include `Cache-Control: no-store`. There is no `Access-Control-All
 | `YTCONV_READY_TTL_SEC` | `60` | Readiness probe cache TTL |
 | `YTCONV_CACHE_DIR` | `<output>/cache/ytdlp` | yt-dlp metadata cache. A relative path is under the output root |
 | `YTCONV_SOURCE_CACHE_TTL_SEC` | `86400` | Reuse a downloaded source for this many seconds |
-| `YTCONV_SOURCE_CACHE_MAX_BYTES` | `10G` | Evict the oldest cached sources above this size |
+| `YTCONV_SOURCE_CACHE_MAX_BYTES` | `10G` | Evict the oldest cached sources above this size; `0` means unlimited |
 | `YTCONV_REQUEST_READ_TIMEOUT_SEC` | `10` | Time allowed to receive a whole request |
 | `YTCONV_MAX_PENDING_READS` | `32` | Connections still sending their request |
 | `YTCONV_MAX_CONNECTIONS` | `128` | Open client connections (must be ≥ pending reads) |
