@@ -35,11 +35,13 @@ struct Config {
     int concurrent_fragments = 4;
     int fragment_retries = 10;
     int max_height = 1080;
+    std::string mp3_bitrate = "192k";
     std::string cache_dir;
     int ready_ttl_sec = 60;
     int source_cache_ttl_sec = 86400;
     std::int64_t source_cache_max_bytes = 10LL * 1024 * 1024 * 1024;
     bool sync_conversions = false;
+    bool streaming_pipe = false;
     std::string yt_dlp_path = "yt-dlp";
     std::string ffmpeg_path = "ffmpeg";
     std::string api_key;
@@ -59,6 +61,7 @@ bool constantTimeEquals(const std::string& left, const std::string& right);
 void validateApiConfig(const Config& config);
 std::string resolveOutputRoot(const std::string& output_dir);
 int64_t parseHumanSize(const std::string& value);
+std::string normalizeMp3Bitrate(const std::string& value);
 
 } // namespace yt
 

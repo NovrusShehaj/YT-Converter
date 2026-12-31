@@ -1,10 +1,12 @@
 #include "converter.h"
 #include "error.h"
-#include "process.h"
+#include "process_runner.h"
 #include "test_helpers.h"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <system_error>
@@ -40,6 +42,7 @@ class ConverterTest : public ::testing::Test {
         unsetenv("YTCONV_FAKE_LOG_DIR");
         unsetenv("YTCONV_FAKE_SLEEP");
         unsetenv("YTCONV_FAKE_EXT");
+        unsetenv("YTCONV_FAKE_CONTENT");
         yt::converter::setFreeSpaceBytesForTests(std::nullopt);
         yt::process::resetShutdownForTests();
     }
@@ -99,6 +102,131 @@ TEST_F(ConverterTest, Mp4UsesVideoFormatSelector) {
     EXPECT_NE(ytdlpArgv.find("--cache-dir"), std::string::npos) << "Missing --cache-dir in argv";
     EXPECT_TRUE(result.convert_ms == 0u || result.convert_ms > 0);
     EXPECT_FALSE(std::filesystem::exists(output_ / "jobs" / result.job_id));
+}
+
+TEST_F(ConverterTest, StreamingAudioUsesPipeAndSkipsSourceFile) {
+    setenv("YTCONV_FAKE_CONTENT", "STREAMED", 1);
+    yt::converter::ConversionRequest request;
+    request.url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    request.format = "mp3";
+    request.config = testConfig(output_, fakePath("yt-dlp"), fakePath("ffmpeg-copy"));
+    request.config.streaming_pipe = true;
+    const auto result = yt::converter::processVideo(request);
+    EXPECT_TRUE(result.downloaded);
+    EXPECT_FALSE(result.reused);
+    EXPECT_FALSE(result.source_cache_hit);
+    EXPECT_EQ(result.source_bytes, 0u);
+    EXPECT_GT(result.download_ms, 0u);
+    EXPECT_GT(result.convert_ms, 0u);
+    EXPECT_EQ(readFile(output_ / "dQw4w9WgXcQ.mp3"), "OUT:STREAMED");
+
+    const auto ytArgs = readLines(output_ / "yt-dlp.argv");
+    const auto outputArg = std::find(ytArgs.begin(), ytArgs.end(), "-o");
+    ASSERT_NE(outputArg, ytArgs.end());
+    ASSERT_NE(std::next(outputArg), ytArgs.end());
+    EXPECT_EQ(*std::next(outputArg), "-");
+    const auto ffmpegArgs = readLines(output_ / "ffmpeg.argv");
+    const auto inputArg = std::find(ffmpegArgs.begin(), ffmpegArgs.end(), "-i");
+    ASSERT_NE(inputArg, ffmpegArgs.end());
+    ASSERT_NE(std::next(inputArg), ffmpegArgs.end());
+    EXPECT_EQ(*std::next(inputArg), "pipe:0");
+    EXPECT_FALSE(std::filesystem::exists(output_ / "cache" / "src" / "dQw4w9WgXcQ" / "audio"));
+    EXPECT_EQ(countPartialFiles(output_), 0);
+}
+
+TEST_F(ConverterTest, StreamingReusesCachedSourceWhenPresent) {
+    setenv("YTCONV_FAKE_CONTENT", "CACHED", 1);
+    yt::converter::ConversionRequest request;
+    request.url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    request.format = "mp3";
+    request.config = testConfig(output_, fakePath("yt-dlp"), fakePath("ffmpeg-copy"));
+    yt::converter::processVideo(request);
+    EXPECT_EQ(readLines(output_ / "yt-dlp.count").size(), 1u);
+    EXPECT_EQ(readLines(output_ / "ffmpeg.count").size(), 1u);
+
+    request.config.streaming_pipe = true;
+    request.config.force = true;
+    const auto result = yt::converter::processVideo(request);
+    EXPECT_TRUE(result.source_cache_hit);
+    EXPECT_FALSE(result.reused);
+    EXPECT_EQ(result.source_bytes, 6u);
+    EXPECT_EQ(readLines(output_ / "yt-dlp.count").size(), 1u);
+    EXPECT_EQ(readLines(output_ / "ffmpeg.count").size(), 2u);
+    const auto ffmpegArgs = readLines(output_ / "ffmpeg.argv");
+    const auto inputArg = std::find(ffmpegArgs.begin(), ffmpegArgs.end(), "-i");
+    ASSERT_NE(inputArg, ffmpegArgs.end());
+    ASSERT_NE(std::next(inputArg), ffmpegArgs.end());
+    EXPECT_NE(*std::next(inputArg), "pipe:0");
+    EXPECT_EQ(readFile(output_ / "dQw4w9WgXcQ.mp3"), "OUT:CACHED");
+}
+
+TEST_F(ConverterTest, StreamingFailuresAreClassified) {
+    yt::converter::ConversionRequest request;
+    request.url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    request.format = "wav";
+    request.config = testConfig(output_, fakePath("fail"), fakePath("ffmpeg-copy"));
+    request.config.streaming_pipe = true;
+    EXPECT_THROW(
+        {
+            try {
+                yt::converter::processVideo(request);
+            } catch (const yt::Error& error) {
+                EXPECT_EQ(error.code(), yt::ErrorCode::DownloadFailed);
+                throw;
+            }
+        },
+        yt::Error);
+    EXPECT_EQ(countPartialFiles(output_), 0);
+    EXPECT_FALSE(std::filesystem::exists(output_ / "dQw4w9WgXcQ.wav"));
+
+    request.config.yt_dlp_path = fakePath("yt-dlp");
+    request.config.ffmpeg_path = fakePath("fail");
+    setenv("YTCONV_FAKE_CONTENT", "OK", 1);
+    EXPECT_THROW(
+        {
+            try {
+                yt::converter::processVideo(request);
+            } catch (const yt::Error& error) {
+                EXPECT_EQ(error.code(), yt::ErrorCode::ConversionFailed);
+                throw;
+            }
+        },
+        yt::Error);
+    EXPECT_EQ(countPartialFiles(output_), 0);
+    EXPECT_FALSE(std::filesystem::exists(output_ / "dQw4w9WgXcQ.wav"));
+}
+
+TEST_F(ConverterTest, StreamingConsumerFailureDoesNotWaitForProducer) {
+    setenv("YTCONV_FAKE_SLEEP", "20", 1);
+    setenv("YTCONV_FAKE_CONTENT", "OK", 1);
+    yt::converter::ConversionRequest request;
+    request.url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    request.format = "mp3";
+    request.config = testConfig(output_, fakePath("yt-dlp"), fakePath("fail"));
+    request.config.streaming_pipe = true;
+    request.config.download_timeout_sec = 15;
+    request.config.convert_timeout_sec = 10;
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_THROW(
+        {
+            try {
+                yt::converter::processVideo(request);
+            } catch (const yt::Error& error) {
+                EXPECT_EQ(error.code(), yt::ErrorCode::ConversionFailed);
+                throw;
+            }
+        },
+        yt::Error);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(5));
+    EXPECT_EQ(countPartialFiles(output_), 0);
+}
+
+TEST(Converter, WriterLockWaitIncludesStreamingDownloadTimeout) {
+    yt::Config config;
+    config.convert_timeout_sec = 1;
+    config.download_timeout_sec = 40;
+    EXPECT_EQ(yt::converter::writerLockWaitSec(config, false), 31);
+    EXPECT_EQ(yt::converter::writerLockWaitSec(config, true), 71);
 }
 
 TEST_F(ConverterTest, Mp4PublicationDoesNotShareCachedSourceInode) {
@@ -189,6 +317,33 @@ TEST_F(ConverterTest, EachFormatSelectsItsMuxer) {
     }
 }
 
+TEST_F(ConverterTest, Mp3BitrateAndEncodeThreadsAreConfigured) {
+    yt::converter::ConversionRequest request;
+    request.url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    request.format = "mp3";
+    request.config = testConfig(output_, fakePath("yt-dlp"), fakePath("ffmpeg"));
+    request.config.mp3_bitrate = "128k";
+    yt::converter::processVideo(request);
+    const auto mp3Args = readLines(output_ / "ffmpeg.argv");
+    const auto bitrate = std::find(mp3Args.begin(), mp3Args.end(), "-b:a");
+    ASSERT_NE(bitrate, mp3Args.end());
+    ASSERT_NE(std::next(bitrate), mp3Args.end());
+    EXPECT_EQ(*std::next(bitrate), "128k");
+    EXPECT_NE(std::find(mp3Args.begin(), mp3Args.end(), "-threads"), mp3Args.end());
+
+    request.config.force = true;
+    request.config.mp3_bitrate = "invalid";
+    EXPECT_THROW(yt::converter::processVideo(request), yt::Error);
+
+    setenv("YTCONV_FAKE_EXT", "webm", 1);
+    request.format = "mp4";
+    request.config.force = false;
+    EXPECT_NO_THROW(yt::converter::processVideo(request));
+    const auto mp4Args = readLines(output_ / "ffmpeg.argv");
+    EXPECT_EQ(std::find(mp4Args.begin(), mp4Args.end(), "-threads"), mp4Args.end());
+    unsetenv("YTCONV_FAKE_EXT");
+}
+
 TEST_F(ConverterTest, TimeoutIsClassified) {
     yt::converter::ConversionRequest request;
     request.url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
@@ -271,8 +426,8 @@ TEST_F(ConverterTest, ParallelMp3SharesOneDownload) {
     std::thread second([&] { yt::converter::processVideo(request); });
     first.join();
     second.join();
-    EXPECT_EQ(countLines(output_ / "yt-dlp.count"), 1);
-    EXPECT_EQ(countLines(output_ / "ffmpeg.count"), 1);
+    EXPECT_EQ(readLines(output_ / "yt-dlp.count").size(), 1u);
+    EXPECT_EQ(readLines(output_ / "ffmpeg.count").size(), 1u);
 }
 
 TEST_F(ConverterTest, Mp3ThenWavSharesSourceCache) {
@@ -284,8 +439,8 @@ TEST_F(ConverterTest, Mp3ThenWavSharesSourceCache) {
     yt::converter::ConversionRequest wav = mp3;
     wav.format = "wav";
     yt::converter::processVideo(wav);
-    EXPECT_EQ(countLines(output_ / "yt-dlp.count"), 1);
-    EXPECT_EQ(countLines(output_ / "ffmpeg.count"), 2);
+    EXPECT_EQ(readLines(output_ / "yt-dlp.count").size(), 1u);
+    EXPECT_EQ(readLines(output_ / "ffmpeg.count").size(), 2u);
 }
 
 TEST_F(ConverterTest, DiskFullDoesNotSpawnDownloader) {
@@ -331,7 +486,7 @@ TEST_F(ConverterTest, RefreshBypassesSourceCache) {
     wav.refresh = true;
     yt::converter::processVideo(wav);
     EXPECT_EQ(countLines(output_ / "yt-dlp.count"), 2);
-    EXPECT_EQ(countLines(output_ / "ffmpeg.count"), 2);
+    EXPECT_EQ(readLines(output_ / "ffmpeg.count").size(), 2u);
 }
 
 TEST_F(ConverterTest, SourceCacheEvictsOldest) {

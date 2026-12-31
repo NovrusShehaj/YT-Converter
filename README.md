@@ -44,8 +44,10 @@ pip install yt-dlp
 brew install cmake boost cpprestsdk openssl yt-dlp ffmpeg
 ```
 
-Windows is not supported. The API's request gate is POSIX-only, and the Windows paths in the
-process runner and file locks are not built or tested anywhere. CI covers Linux and macOS.
+Windows: the CLI is compile-checked on MSVC in CI (`windows-cli` job, `BUILD_API=OFF`). The API
+(its request gate is POSIX-only), the shell-script test fakes, and the full test suite are not
+supported on Windows; use WSL2 for full functionality and testing. Runtime behavior of the
+Windows process and file-lock paths should still be treated as unverified.
 
 ## Build
 
@@ -86,6 +88,7 @@ Examples:
 | `--output-dir DIR` | Finished files go here (default `./output`) |
 | `--format FMT` | `mp3`, `mp4`, or `wav` |
 | `--quality N` | Max mp4 height (default 1080) |
+| `--mp3-bitrate RATE` | MP3 bitrate: `128k`, `160k`, `192k`, `256k`, `320k` (default 192k) |
 | `--force` | Re-encode and replace `<id>.<fmt>` (a fresh cached source is allowed) |
 | `--refresh` | Download a new source, then replace `<id>.<fmt>` |
 | `--no-unicode` | ASCII status markers |
@@ -99,11 +102,13 @@ Finished files are `<output-dir>/<id>.<fmt>`. The absolute path is printed on su
 
 | Format | Tooling | Notes |
 |---|---|---|
-| MP3 | audio-only selector then ffmpeg `libmp3lame` | 44100 Hz, stereo, 192 kbps |
+| MP3 | audio-only selector then ffmpeg `libmp3lame` | 44100 Hz, stereo, 192 kbps by default (`YTCONV_MP3_BITRATE`) |
 | WAV | audio-only selector then ffmpeg `pcm_s16le` | 44100 Hz, stereo |
 | MP4 | height-capped video+audio merge, max height 1080 | ffmpeg `-c copy`; remux skipped if already mp4 |
 
-ffmpeg always gets `-y -nostdin -hide_banner -loglevel error`.
+ffmpeg always gets `-y -nostdin -hide_banner -loglevel error`. With `YTCONV_STREAMING_PIPE=1` on
+POSIX, MP3/WAV work is streamed from yt-dlp into ffmpeg when no cached source exists; MP4 still
+uses a cached source file.
 
 ## Localhost API
 
@@ -181,6 +186,7 @@ Environment variables (see `.env.example`; `.env` files are not loaded automatic
 | `YTCONV_CHILD_TIMEOUT_SEC` | `900` | Legacy; use `YTCONV_DOWNLOAD_TIMEOUT_SEC` and `YTCONV_CONVERT_TIMEOUT_SEC` |
 | `YTCONV_DOWNLOAD_TIMEOUT_SEC` | `600` | yt-dlp timeout |
 | `YTCONV_CONVERT_TIMEOUT_SEC` | `300` | ffmpeg timeout |
+| `YTCONV_MP3_BITRATE` | `192k` | MP3 bitrate: `128k`, `160k`, `192k`, `256k`, `320k` |
 | `YTCONV_CONCURRENT_FRAGMENTS` | `4` | yt-dlp fragment concurrency |
 | `YTCONV_FRAGMENT_RETRIES` | `10` | yt-dlp fragment retries |
 | `YTCONV_READY_TTL_SEC` | `60` | Readiness probe cache TTL |
@@ -188,6 +194,7 @@ Environment variables (see `.env.example`; `.env` files are not loaded automatic
 | `YTCONV_REUSE_COMPLETED` | `1` | `0` re-encodes even when the output exists |
 | `YTCONV_SOURCE_CACHE_TTL_SEC` | `86400` | Reuse a downloaded source for this many seconds |
 | `YTCONV_SOURCE_CACHE_MAX_BYTES` | `10G` | Evict oldest cached sources above this size (`0` = unlimited) |
+| `YTCONV_STREAMING_PIPE` | unset | POSIX only: pipe audio downloads directly to ffmpeg; skips source-cache writes and cross-format download sharing |
 | `YTCONV_YT_DLP` / `YTCONV_FFMPEG` | `yt-dlp` / `ffmpeg` | Binary paths (tests use fakes) |
 | `YTCONV_API_KEY` | empty | Required for remote bind |
 | `YTCONV_ALLOW_REMOTE` | unset | Must be `1` to bind all interfaces |

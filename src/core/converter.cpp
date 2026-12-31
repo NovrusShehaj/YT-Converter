@@ -4,7 +4,7 @@
 #include "file_lock.h"
 #include "logger.h"
 #include "metrics.h"
-#include "process.h"
+#include "process_runner.h"
 #include "singleflight.h"
 #include "source_cache.h"
 #include "validation.h"
@@ -278,18 +278,12 @@ std::uint64_t elapsedMs(std::chrono::steady_clock::time_point started) {
     return static_cast<std::uint64_t>(std::max<std::int64_t>(1, ms));
 }
 
-// Downloads into a unique incoming directory and publishes it as a new leased generation. The
-// child is canceled only when every subscriber of the flight has canceled.
-DownloadOutcome downloadSource(const ConversionRequest& request, const validation::VideoRef& video,
-                               const fs::path& outputRoot, cache::SourceCache& sourceCache,
-                               const std::string& kind, const std::function<bool()>& abandoned) {
-    const bool audioOnly = request.format == "mp3" || request.format == "wav";
-    ensureSpace(outputRoot, request.config.max_filesize_bytes);
-    cache::Incoming incoming = sourceCache.beginIncoming(video.id, kind);
-    const fs::path outputTemplate = incoming.dir() / "source.%(ext)s";
+std::vector<std::string> buildYtDlpArgv(const ConversionRequest& request,
+                                        const validation::VideoRef& video,
+                                        const fs::path& outputRoot,
+                                        const std::string& outputTemplate, bool audioOnly) {
     const fs::path ytCache = metadataCacheDir(outputRoot, request.config);
     createPrivateDir(ytCache);
-
     std::vector<std::string> argv{
         request.config.yt_dlp_path,
         "--no-playlist",
@@ -316,7 +310,47 @@ DownloadOutcome downloadSource(const ConversionRequest& request, const validatio
     argv.insert(argv.end(),
                 {"-f",
                  audioOnly ? audioFormatSelector() : videoFormatSelector(request.config.max_height),
-                 "-o", outputTemplate.string(), video.canonical_url});
+                 "-o", outputTemplate, video.canonical_url});
+    return argv;
+}
+
+std::vector<std::string> buildFfmpegArgv(const ConversionRequest& request, const std::string& input,
+                                         const std::string& output) {
+    std::vector<std::string> argv{
+        request.config.ffmpeg_path,
+        "-y",
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        input,
+    };
+    if (request.format == "mp3") {
+        const std::string bitrate = normalizeMp3Bitrate(request.config.mp3_bitrate);
+        argv.insert(argv.end(), {"-vn", "-ar", "44100", "-ac", "2", "-b:a", bitrate, "-codec:a",
+                                 "libmp3lame", "-threads", "0"});
+    } else if (request.format == "wav") {
+        argv.insert(argv.end(),
+                    {"-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2", "-threads", "0"});
+    } else {
+        argv.insert(argv.end(), {"-c", "copy"});
+    }
+    argv.insert(argv.end(), {"-f", outputMuxer(request.format), output});
+    return argv;
+}
+
+// Downloads into a unique incoming directory and publishes it as a new leased generation. The
+// child is canceled only when every subscriber of the flight has canceled.
+DownloadOutcome downloadSource(const ConversionRequest& request, const validation::VideoRef& video,
+                               const fs::path& outputRoot, cache::SourceCache& sourceCache,
+                               const std::string& kind, const std::function<bool()>& abandoned) {
+    const bool audioOnly = request.format == "mp3" || request.format == "wav";
+    ensureSpace(outputRoot, request.config.max_filesize_bytes);
+    cache::Incoming incoming = sourceCache.beginIncoming(video.id, kind);
+    const fs::path outputTemplate = incoming.dir() / "source.%(ext)s";
+    const std::vector<std::string> argv =
+        buildYtDlpArgv(request, video, outputRoot, outputTemplate.string(), audioOnly);
 
     auto& logger = yt::logger::Logger::getInstance();
     logger.info("Downloading video " + video.id);
@@ -444,26 +478,6 @@ SourceAcquisition acquireSource(const ConversionRequest& request, const validati
 
 void convertMedia(const ConversionRequest& request, const fs::path& source,
                   const fs::path& partial) {
-    std::vector<std::string> argv{
-        request.config.ffmpeg_path,
-        "-y",
-        "-nostdin",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-i",
-        source.string(),
-    };
-    if (request.format == "mp3") {
-        argv.insert(argv.end(),
-                    {"-vn", "-ar", "44100", "-ac", "2", "-b:a", "192k", "-codec:a", "libmp3lame"});
-    } else if (request.format == "wav") {
-        argv.insert(argv.end(), {"-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2"});
-    } else {
-        argv.insert(argv.end(), {"-c", "copy"});
-    }
-    argv.insert(argv.end(), {"-f", outputMuxer(request.format), partial.string()});
-
     auto& logger = yt::logger::Logger::getInstance();
     logger.info("Converting to " + request.format);
     if (request.on_progress) {
@@ -477,10 +491,134 @@ void convertMedia(const ConversionRequest& request, const fs::path& source,
     options.on_line = onToolLine;
     options.on_line_user = &lines;
     options.cancel = request.cancel;
+    const auto argv = buildFfmpegArgv(request, source.string(), partial.string());
     const auto result = yt::process::run(argv, options);
     if (result.exit_code != 0 || result.not_found || result.timed_out || result.canceled) {
         throwSpawnError(ErrorCode::ConversionFailed, request.config.ffmpeg_path, result);
     }
+}
+
+struct StreamingOutcome {
+    std::uint64_t download_ms = 0;
+    std::uint64_t convert_ms = 0;
+};
+
+// Optional POSIX-only path for audio formats: yt-dlp writes to a pipe that feeds ffmpeg directly,
+// so no source file is written to the source cache. This trades source-cache reuse and
+// cross-format download sharing for less disk I/O.
+StreamingOutcome streamAudioToFfmpeg(const ConversionRequest& request,
+                                     const validation::VideoRef& video, const fs::path& outputRoot,
+                                     const fs::path& partial) {
+    if (request.format == "mp3") {
+        (void)normalizeMp3Bitrate(request.config.mp3_bitrate);
+    }
+    ensureSpace(outputRoot, request.config.max_filesize_bytes);
+    auto& logger = yt::logger::Logger::getInstance();
+    logger.info("Streaming download for " + video.id);
+    if (request.config.log_urls) {
+        logger.debug("Download URL: " + video.canonical_url);
+    }
+    if (request.on_progress) {
+        request.on_progress("download", -1);
+    }
+
+    LineState downloadLines{&request, "download"};
+    yt::process::RunOptions downloadOptions;
+    downloadOptions.timeout_ms = request.config.download_timeout_sec * 1000;
+    downloadOptions.capture_stdout = false;
+    downloadOptions.inherit_stderr = false;
+    downloadOptions.on_line = onToolLine;
+    downloadOptions.on_line_user = &downloadLines;
+    downloadOptions.cancel = request.cancel;
+
+    LineState convertLines{&request, "convert"};
+    yt::process::RunOptions convertOptions;
+    convertOptions.timeout_ms = request.config.convert_timeout_sec * 1000;
+    convertOptions.capture_stdout = false;
+    convertOptions.inherit_stderr = false;
+    convertOptions.on_line = onToolLine;
+    convertOptions.on_line_user = &convertLines;
+    convertOptions.cancel = request.cancel;
+
+    logger.info("Converting to " + request.format);
+    if (request.on_progress) {
+        request.on_progress("convert", -1);
+    }
+    const auto ytArgv = buildYtDlpArgv(request, video, outputRoot, "-", true);
+    const auto ffmpegArgv = buildFfmpegArgv(request, "pipe:0", partial.string());
+    const auto result =
+        yt::process::runPipeline(ytArgv, downloadOptions, ffmpegArgv, convertOptions);
+    const std::uint64_t downloadMs = result.first_ms;
+    const std::uint64_t convertMs = result.second_ms;
+
+    auto fail = [&](ErrorCode code, const std::string& message) {
+        if (result.first_started) {
+            yt::metrics::recordDownload(false, downloadMs, 0);
+        }
+        if (result.second_started) {
+            yt::metrics::recordEncode(false, convertMs);
+        }
+        throw Error(code, message);
+    };
+
+    if (result.first.canceled || result.second.canceled) {
+        fail(ErrorCode::Canceled, "Conversion canceled");
+    }
+    if (result.first.not_found) {
+        yt::metrics::recordDownload(false, downloadMs, 0);
+        throwSpawnError(ErrorCode::DownloadFailed, request.config.yt_dlp_path, result.first);
+    }
+    if (result.second.not_found) {
+        if (result.first_started) {
+            yt::metrics::recordDownload(false, downloadMs, 0);
+        }
+        throwSpawnError(ErrorCode::ConversionFailed, request.config.ffmpeg_path, result.second);
+    }
+    if (result.first.timed_out) {
+        fail(ErrorCode::Timeout, request.config.yt_dlp_path + " timed out");
+    }
+    if (result.second.timed_out) {
+        fail(ErrorCode::Timeout, request.config.ffmpeg_path + " timed out");
+    }
+    const bool secondFailed = result.second_started && result.second.exit_code != 0 &&
+                              !result.second.canceled && !result.second.timed_out;
+    // 0 / SIGPIPE: producer saw the consumer close the pipe. SIGKILL / SIGTERM: runPipeline
+    // stopped the producer after the consumer failed so the worker does not wait out the
+    // download timeout. In all of these cases the consumer's error is the cause.
+    const int firstExit = result.first.exit_code;
+    const bool firstStoppedForConsumer =
+        firstExit == 0 || firstExit == 128 + 13 || firstExit == 128 + 9 || firstExit == 128 + 15;
+    if (secondFailed && firstStoppedForConsumer) {
+        if (result.first.exit_code == 0) {
+            yt::metrics::recordDownload(true, downloadMs, 0);
+        } else {
+            yt::metrics::recordDownload(false, downloadMs, 0);
+        }
+        yt::metrics::recordEncode(false, convertMs);
+        throwSpawnError(ErrorCode::ConversionFailed, request.config.ffmpeg_path, result.second);
+    }
+    if (result.first.exit_code != 0) {
+        if (result.first_started) {
+            yt::metrics::recordDownload(false, downloadMs, 0);
+        }
+        if (result.second_started) {
+            yt::metrics::recordEncode(false, convertMs);
+        }
+        throwSpawnError(ErrorCode::DownloadFailed, request.config.yt_dlp_path, result.first);
+    }
+    if (secondFailed) {
+        yt::metrics::recordDownload(true, downloadMs, 0);
+        yt::metrics::recordEncode(false, convertMs);
+        throwSpawnError(ErrorCode::ConversionFailed, request.config.ffmpeg_path, result.second);
+    }
+    if (usableSize(partial) == 0) {
+        yt::metrics::recordDownload(true, downloadMs, 0);
+        yt::metrics::recordEncode(false, convertMs);
+        throw Error(ErrorCode::ConversionFailed, "ffmpeg produced an empty output file");
+    }
+    yt::metrics::recordDownload(true, downloadMs, 0);
+    yt::metrics::recordEncode(true, convertMs);
+    return StreamingOutcome{downloadMs, convertMs};
 }
 
 void logCompletion(const ConversionResult& result, const std::string& format) {
@@ -576,6 +714,14 @@ struct CacheMaintenance {
 
 bool allowsCompletedOutputReuse(const ConversionRequest& request) {
     return request.config.reuse_completed && !request.config.force && !request.refresh;
+}
+
+int writerLockWaitSec(const Config& config, bool streamingDownload) {
+    int seconds = config.convert_timeout_sec + 30;
+    if (streamingDownload) {
+        seconds += config.download_timeout_sec;
+    }
+    return seconds;
 }
 
 std::optional<ConversionResult> findReusableOutput(const ConversionRequest& request) {
@@ -677,19 +823,42 @@ ConversionResult processVideo(const ConversionRequest& rawRequest) {
     CacheMaintenance maintenance{sourceCache, cacheLimits(request.config), &lease};
     PartialGuard partial{uniquePartialPath(finalPath)};
 
+#ifndef _WIN32
+    const bool streamingRequested = request.config.streaming_pipe && audioOnly;
+#else
+    const bool streamingRequested = false;
+#endif
+
     {
         logger.info("Starting conversion to " + request.format);
-        SourceAcquisition source = acquireSource(request, video, outputRoot, sourceCache, kind);
-        lease = source.lease;
+        SourceAcquisition source;
+        bool streamDownload = false;
+        if (streamingRequested) {
+            const std::int64_t minStamp = request.refresh ? request.admitted_at : 0;
+            if (auto cached =
+                    sourceCache.acquire(video.id, kind, cacheLimits(request.config), minStamp)) {
+                lease = std::make_shared<cache::Lease>(std::move(*cached));
+                source.lease = lease;
+                source.cache_hit = true;
+                yt::metrics::recordSourceCacheHit();
+                logger.info("Reusing cached source for " + video.id);
+            } else {
+                streamDownload = true;
+            }
+        } else {
+            source = acquireSource(request, video, outputRoot, sourceCache, kind);
+            lease = source.lease;
+        }
         // A canceled request stops here even when it carried a download that others still use.
         throwIfCanceled(request);
 
-        // One writer per final output, across threads and processes. Held through the encode so
-        // competing writers neither duplicate work nor interleave publication.
+        // One writer per final output, across threads and processes. Held through the encode
+        // (and, for an uncached streaming download, through yt-dlp as well) so competing writers
+        // neither duplicate work nor interleave publication.
         const fs::path lockDir = outputRoot / "cache" / "locks";
         createPrivateDir(lockDir);
-        const auto waitLimit = std::chrono::seconds(
-            static_cast<std::int64_t>(request.config.convert_timeout_sec) + 30);
+        const auto waitLimit =
+            std::chrono::seconds(writerLockWaitSec(request.config, streamDownload));
         fs_lock::FileLock writer = fs_lock::FileLock::acquireCancelable(
             lockDir / (finalPath.filename().string() + ".lock"), fs_lock::Mode::Exclusive,
             request.cancel, waitLimit);
@@ -707,62 +876,74 @@ ConversionResult processVideo(const ConversionRequest& rawRequest) {
         const fs::path recordPath = outputRecordPath(outputRoot, finalPath);
         const std::uintmax_t existingBytes = usableSize(finalPath);
         const auto record = existingBytes > 0 ? readOutputRecord(recordPath) : std::nullopt;
+        const std::int64_t streamStamp = streamDownload ? cache::nowStamp() : 0;
+        const std::int64_t sourceStamp = lease ? lease->stamp() : streamStamp;
         const bool satisfiedByExisting =
             existingBytes > 0 &&
             (allowsCompletedOutputReuse(request) ||
-             (record && record->generation_stamp > lease->stamp()) ||
+             (record && record->generation_stamp > sourceStamp) ||
              (record && !request.refresh && record->published_at >= request.admitted_at));
         if (satisfiedByExisting) {
             ConversionResult ready = completedOutput(true, source.download_ms);
             ready.superseded = !allowsCompletedOutputReuse(request);
-            ready.source_bytes = lease->bytes();
-            ready.source_generation = lease->generation();
+            if (lease) {
+                ready.source_bytes = lease->bytes();
+                ready.source_generation = lease->generation();
+            }
             ready.source_cache_hit = source.cache_hit;
             ready.shared_download = source.shared;
-            ready.downloaded = source.downloaded;
+            ready.downloaded = lease ? source.downloaded : false;
             logCompletion(ready, request.format);
             return ready;
         }
 
+        std::uint64_t downloadMs = source.download_ms;
         std::uint64_t convertMs = 0;
-        const bool alreadyMp4 = !audioOnly && lease->source().extension() == ".mp4";
-        if (alreadyMp4) {
-            logger.info("Skipping ffmpeg remux for MP4");
-            copyCachedSource(lease->source(), partial.path);
+        if (streamDownload) {
+            const StreamingOutcome streamed =
+                streamAudioToFfmpeg(request, video, outputRoot, partial.path);
+            downloadMs = streamed.download_ms;
+            convertMs = streamed.convert_ms;
         } else {
-            const auto convertStart = std::chrono::steady_clock::now();
-            try {
-                convertMedia(request, lease->source(), partial.path);
-                if (usableSize(partial.path) == 0) {
-                    throw Error(ErrorCode::ConversionFailed,
-                                "ffmpeg produced an empty output file");
+            const bool alreadyMp4 = !audioOnly && lease->source().extension() == ".mp4";
+            if (alreadyMp4) {
+                logger.info("Skipping ffmpeg remux for MP4");
+                copyCachedSource(lease->source(), partial.path);
+            } else {
+                const auto convertStart = std::chrono::steady_clock::now();
+                try {
+                    convertMedia(request, lease->source(), partial.path);
+                    if (usableSize(partial.path) == 0) {
+                        throw Error(ErrorCode::ConversionFailed,
+                                    "ffmpeg produced an empty output file");
+                    }
+                } catch (...) {
+                    yt::metrics::recordEncode(false, elapsedMs(convertStart));
+                    throw;
                 }
-            } catch (...) {
-                yt::metrics::recordEncode(false, elapsedMs(convertStart));
-                throw;
+                convertMs = elapsedMs(convertStart);
+                yt::metrics::recordEncode(true, convertMs);
             }
-            convertMs = elapsedMs(convertStart);
-            yt::metrics::recordEncode(true, convertMs);
         }
         // A job canceled before publication never creates new output.
         throwIfCanceled(request);
         const std::uintmax_t publishedBytes = usableSize(partial.path);
         fs::rename(partial.path, finalPath);
         try {
-            writeOutputRecord(recordPath, OutputRecord{lease->stamp(), cache::nowStamp()});
+            writeOutputRecord(recordPath, OutputRecord{sourceStamp, cache::nowStamp()});
         } catch (const std::exception& error) {
             // The output is already published; a missing record only weakens ordering checks.
             logger.warning(std::string("Unable to record output publication: ") + error.what());
         }
         yt::metrics::recordPublication(publishedBytes);
 
-        ConversionResult result = completedOutput(false, source.download_ms);
+        ConversionResult result = completedOutput(false, downloadMs);
         result.convert_ms = convertMs;
-        result.source_bytes = lease->bytes();
-        result.source_generation = lease->generation();
+        result.source_bytes = lease ? lease->bytes() : 0;
+        result.source_generation = lease ? lease->generation() : std::string();
         result.source_cache_hit = source.cache_hit;
         result.shared_download = source.shared;
-        result.downloaded = source.downloaded;
+        result.downloaded = lease ? source.downloaded : true;
         result.published = true;
         if (result.output_bytes == 0) {
             throw Error(ErrorCode::ConversionFailed, "Conversion produced an empty output file");

@@ -1,4 +1,4 @@
-#include "process.h"
+#include "process_runner.h"
 
 #include <algorithm>
 #include <atomic>
@@ -421,6 +421,335 @@ RunResult runPosix(const std::vector<std::string>& argv, const RunOptions& optio
     result.canceled = canceled && !timedOut;
     return result;
 }
+
+PipelineResult runPipelinePosix(const std::vector<std::string>& firstArgv,
+                                const RunOptions& firstOptions,
+                                const std::vector<std::string>& secondArgv,
+                                const RunOptions& secondOptions) {
+    PipelineResult pipeline;
+    if (firstArgv.empty() || firstArgv[0].empty() || secondArgv.empty() || secondArgv[0].empty()) {
+        pipeline.first.not_found = true;
+        pipeline.first.exit_code = 127;
+        pipeline.first.stderr_text = "empty argv";
+        return pipeline;
+    }
+
+    Fd devNull(openDevNull());
+    if (devNull.fd < 0) {
+        pipeline.first.exit_code = 127;
+        pipeline.first.stderr_text = "failed to open /dev/null";
+        return pipeline;
+    }
+
+    Fd dataRead;
+    Fd dataWrite;
+    Fd err1Read;
+    Fd err1Write;
+    Fd err2Read;
+    Fd err2Write;
+    Fd out2Read;
+    Fd out2Write;
+    const bool captureErr1 = firstOptions.capture_stderr && !firstOptions.inherit_stderr;
+    const bool captureErr2 = secondOptions.capture_stderr && !secondOptions.inherit_stderr;
+    const bool captureOut2 = secondOptions.capture_stdout;
+    auto makeFdPair = [](Fd& readEnd, Fd& writeEnd) {
+        int fds[2] = {-1, -1};
+        if (makePipe(fds) != 0) {
+            return false;
+        }
+        readEnd = Fd(fds[0]);
+        writeEnd = Fd(fds[1]);
+        return true;
+    };
+    if (!makeFdPair(dataRead, dataWrite) || (captureErr1 && !makeFdPair(err1Read, err1Write)) ||
+        (captureErr2 && !makeFdPair(err2Read, err2Write)) ||
+        (captureOut2 && !makeFdPair(out2Read, out2Write))) {
+        pipeline.first.exit_code = 127;
+        pipeline.first.stderr_text = "failed to create pipeline pipes";
+        return pipeline;
+    }
+
+    auto spawnChild = [](const std::vector<std::string>& argv, int stdinFd, int stdoutFd,
+                         int stderrFd, pid_t& pid, int& spawnRc) {
+        std::vector<std::string> owned = argv;
+        std::vector<char*> ptrs;
+        ptrs.reserve(owned.size() + 1);
+        for (auto& arg : owned) {
+            ptrs.push_back(arg.data());
+        }
+        ptrs.push_back(nullptr);
+        posix_spawn_file_actions_t actions;
+        posix_spawnattr_t attrs;
+        bool actionsReady = false;
+        bool attrsReady = false;
+        auto cleanup = [&]() {
+            if (actionsReady) {
+                posix_spawn_file_actions_destroy(&actions);
+            }
+            if (attrsReady) {
+                posix_spawnattr_destroy(&attrs);
+            }
+        };
+        if (posix_spawn_file_actions_init(&actions) != 0) {
+            spawnRc = EINVAL;
+            return;
+        }
+        actionsReady = true;
+        if (posix_spawnattr_init(&attrs) != 0) {
+            cleanup();
+            spawnRc = EINVAL;
+            return;
+        }
+        attrsReady = true;
+        posix_spawnattr_setflags(&attrs, POSIX_SPAWN_SETPGROUP);
+        posix_spawnattr_setpgroup(&attrs, 0);
+        if (stdinFd >= 0) {
+            posix_spawn_file_actions_adddup2(&actions, stdinFd, STDIN_FILENO);
+        }
+        if (stdoutFd >= 0) {
+            posix_spawn_file_actions_adddup2(&actions, stdoutFd, STDOUT_FILENO);
+        }
+        if (stderrFd >= 0) {
+            posix_spawn_file_actions_adddup2(&actions, stderrFd, STDERR_FILENO);
+        }
+        spawnRc = posix_spawnp(&pid, ptrs[0], &actions, &attrs, ptrs.data(), environ);
+        cleanup();
+    };
+
+    pid_t pid1 = 0;
+    int rc1 = 0;
+    spawnChild(firstArgv, devNull.fd, dataWrite.fd, captureErr1 ? err1Write.fd : -1, pid1, rc1);
+    dataWrite.close();
+    if (rc1 != 0) {
+        pipeline.first.not_found = (rc1 == ENOENT || rc1 == EACCES || rc1 == ENOEXEC);
+        pipeline.first.exit_code = 127;
+        pipeline.first.stderr_text = std::strerror(rc1);
+        return pipeline;
+    }
+    ChildGuard child1(pid1);
+    pipeline.first_started = true;
+
+    pid_t pid2 = 0;
+    int rc2 = 0;
+    spawnChild(secondArgv, dataRead.fd, captureOut2 ? out2Write.fd : -1,
+               captureErr2 ? err2Write.fd : -1, pid2, rc2);
+    dataRead.close();
+    if (rc2 != 0) {
+        pipeline.second.not_found = (rc2 == ENOENT || rc2 == EACCES || rc2 == ENOEXEC);
+        pipeline.second.exit_code = 127;
+        pipeline.second.stderr_text = std::strerror(rc2);
+        return pipeline;
+    }
+    ChildGuard child2(pid2);
+    pipeline.second_started = true;
+
+    err1Write.close();
+    err2Write.close();
+    out2Write.close();
+    devNull.close();
+    if (err1Read.fd >= 0) {
+        setNonBlocking(err1Read.fd);
+    }
+    if (err2Read.fd >= 0) {
+        setNonBlocking(err2Read.fd);
+    }
+    if (out2Read.fd >= 0) {
+        setNonBlocking(out2Read.fd);
+    }
+
+    const auto started = std::chrono::steady_clock::now();
+    const auto firstDeadline =
+        started + std::chrono::milliseconds(std::max(1, firstOptions.timeout_ms));
+    auto secondDeadline =
+        started + std::chrono::milliseconds(std::max(1, secondOptions.timeout_ms));
+    bool secondClockStarted = false;
+    bool firstDone = false;
+    bool secondDone = false;
+    bool firstTimedOut = false;
+    bool secondTimedOut = false;
+    bool cancelArmed = false;
+    auto cancelKillAt = started;
+    auto firstEnd = started;
+    auto secondEnd = started;
+    LineBuffer err1Line;
+    LineBuffer err2Line;
+    LineBuffer out2Line;
+
+    auto dropCaptures = [&]() {
+        err1Read.close();
+        err2Read.close();
+        out2Read.close();
+    };
+
+    auto pumpFd = [](Fd& source, std::string& capture, LineBuffer& line, const RunOptions& options,
+                     RunResult& result) {
+        // One small read per pass so a chatty child cannot starve timeout and cancellation
+        // checks in the outer loop. Remaining bytes stay readable for the next poll.
+        char chunk[512];
+        if (source.fd < 0) {
+            return;
+        }
+        const ssize_t n = ::read(source.fd, chunk, sizeof(chunk));
+        if (n > 0) {
+            consumeChunk(capture, line, chunk, static_cast<std::size_t>(n), options, result);
+            return;
+        }
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
+            return;
+        }
+        source.close();
+    };
+
+    while (!firstDone || !secondDone) {
+        const auto now = std::chrono::steady_clock::now();
+        const bool cancelRequested = g_shutdown.load() ||
+                                     (firstOptions.cancel && firstOptions.cancel->load()) ||
+                                     (secondOptions.cancel && secondOptions.cancel->load()) ||
+                                     (firstOptions.should_cancel && firstOptions.should_cancel()) ||
+                                     (secondOptions.should_cancel && secondOptions.should_cancel());
+        if (cancelRequested && !cancelArmed) {
+            cancelArmed = true;
+            cancelKillAt = now + std::chrono::seconds(2);
+            dropCaptures();
+            if (!firstDone) {
+                killProcessGroup(pid1, SIGTERM);
+            }
+            if (!secondDone) {
+                killProcessGroup(pid2, SIGTERM);
+            }
+        }
+        if (cancelArmed && now >= cancelKillAt) {
+            if (!firstDone) {
+                killProcessGroup(pid1, SIGKILL);
+            }
+            if (!secondDone) {
+                killProcessGroup(pid2, SIGKILL);
+            }
+        }
+        if (!cancelArmed) {
+            if (!firstDone && !firstTimedOut && now >= firstDeadline) {
+                firstTimedOut = true;
+                killProcessGroup(pid1, SIGKILL);
+                killProcessGroup(pid2, SIGKILL);
+                dropCaptures();
+            }
+            if (secondClockStarted && !secondDone && !secondTimedOut && now >= secondDeadline) {
+                secondTimedOut = true;
+                killProcessGroup(pid1, SIGKILL);
+                killProcessGroup(pid2, SIGKILL);
+                dropCaptures();
+            }
+        }
+
+        pollfd fds[3]{};
+        nfds_t nfds = 0;
+        int err1Index = -1;
+        int err2Index = -1;
+        int out2Index = -1;
+        if (err1Read.fd >= 0) {
+            err1Index = static_cast<int>(nfds);
+            fds[nfds++] = {err1Read.fd, POLLIN, 0};
+        }
+        if (err2Read.fd >= 0) {
+            err2Index = static_cast<int>(nfds);
+            fds[nfds++] = {err2Read.fd, POLLIN, 0};
+        }
+        if (out2Read.fd >= 0) {
+            out2Index = static_cast<int>(nfds);
+            fds[nfds++] = {out2Read.fd, POLLIN, 0};
+        }
+        if (nfds > 0) {
+            ::poll(fds, nfds, 100);
+            if (err1Index >= 0 && (fds[err1Index].revents & (POLLIN | POLLHUP | POLLERR))) {
+                pumpFd(err1Read, pipeline.first.stderr_text, err1Line, firstOptions,
+                       pipeline.first);
+            }
+            if (err2Index >= 0 && (fds[err2Index].revents & (POLLIN | POLLHUP | POLLERR))) {
+                pumpFd(err2Read, pipeline.second.stderr_text, err2Line, secondOptions,
+                       pipeline.second);
+            }
+            if (out2Index >= 0 && (fds[out2Index].revents & (POLLIN | POLLHUP | POLLERR))) {
+                pumpFd(out2Read, pipeline.second.stdout_text, out2Line, secondOptions,
+                       pipeline.second);
+            }
+        } else {
+            ::usleep(20000);
+        }
+
+        if (!firstDone) {
+            int status = 0;
+            const pid_t waited = ::waitpid(pid1, &status, WNOHANG);
+            if (waited == pid1) {
+                firstDone = true;
+                child1.markReaped();
+                firstEnd = std::chrono::steady_clock::now();
+                if (err1Read.fd >= 0) {
+                    drainFd(err1Read.fd, pipeline.first.stderr_text, err1Line, firstOptions,
+                            pipeline.first);
+                    err1Read.close();
+                }
+                flushPending(err1Line, firstOptions);
+                if (WIFEXITED(status)) {
+                    pipeline.first.exit_code = WEXITSTATUS(status);
+                } else if (WIFSIGNALED(status)) {
+                    pipeline.first.exit_code = 128 + WTERMSIG(status);
+                }
+                if (!secondClockStarted) {
+                    secondClockStarted = true;
+                    secondDeadline =
+                        std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(std::max(1, secondOptions.timeout_ms));
+                }
+            }
+        }
+        if (!secondDone) {
+            int status = 0;
+            const pid_t waited = ::waitpid(pid2, &status, WNOHANG);
+            if (waited == pid2) {
+                secondDone = true;
+                child2.markReaped();
+                secondEnd = std::chrono::steady_clock::now();
+                if (err2Read.fd >= 0) {
+                    drainFd(err2Read.fd, pipeline.second.stderr_text, err2Line, secondOptions,
+                            pipeline.second);
+                    err2Read.close();
+                }
+                if (out2Read.fd >= 0) {
+                    drainFd(out2Read.fd, pipeline.second.stdout_text, out2Line, secondOptions,
+                            pipeline.second);
+                    out2Read.close();
+                }
+                flushPending(err2Line, secondOptions);
+                flushPending(out2Line, secondOptions);
+                if (WIFEXITED(status)) {
+                    pipeline.second.exit_code = WEXITSTATUS(status);
+                } else if (WIFSIGNALED(status)) {
+                    pipeline.second.exit_code = 128 + WTERMSIG(status);
+                }
+                // Encoding already failed; do not wait for the producer to hit its download
+                // timeout. SIGKILL here is not a user cancel and must not set cancelArmed, or
+                // streamAudioToFfmpeg would report Canceled instead of the consumer error.
+                if (!firstDone && !cancelArmed && !secondTimedOut &&
+                    pipeline.second.exit_code != 0) {
+                    killProcessGroup(pid1, SIGKILL);
+                }
+            }
+        }
+    }
+
+    auto elapsed = [](std::chrono::steady_clock::time_point from,
+                      std::chrono::steady_clock::time_point to) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
+        return static_cast<std::uint64_t>(std::max<std::int64_t>(1, ms));
+    };
+    pipeline.first_ms = elapsed(started, firstEnd);
+    pipeline.second_ms = elapsed(started, secondEnd);
+    pipeline.first.timed_out = firstTimedOut;
+    pipeline.second.timed_out = secondTimedOut;
+    pipeline.first.canceled = cancelArmed && !firstTimedOut;
+    pipeline.second.canceled = cancelArmed && !secondTimedOut;
+    return pipeline;
+}
 #else
 
 std::wstring utf8ToWide(const std::string& value) {
@@ -651,6 +980,32 @@ RunResult run(const std::vector<std::string>& argv, const RunOptions& options) {
     return runPosix(argv, options);
 #else
     return runWindows(argv, options);
+#endif
+}
+
+PipelineResult runPipeline(const std::vector<std::string>& first_argv,
+                           const RunOptions& first_options,
+                           const std::vector<std::string>& second_argv,
+                           const RunOptions& second_options) {
+    PipelineResult result;
+    if (g_shutdown.load()) {
+        result.first.canceled = true;
+        result.second.canceled = true;
+        result.first.exit_code = 130;
+        result.second.exit_code = 130;
+        return result;
+    }
+#ifndef _WIN32
+    return runPipelinePosix(first_argv, first_options, second_argv, second_options);
+#else
+    (void)first_argv;
+    (void)first_options;
+    (void)second_argv;
+    (void)second_options;
+    result.first.not_found = true;
+    result.first.exit_code = 127;
+    result.first.stderr_text = "streaming pipeline is not supported on Windows";
+    return result;
 #endif
 }
 

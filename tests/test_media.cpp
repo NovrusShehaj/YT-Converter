@@ -2,7 +2,7 @@
 // The fake yt-dlp copies a fixture into the download template, so no YouTube request is made.
 #include "converter.h"
 #include "error.h"
-#include "process.h"
+#include "process_runner.h"
 #include "test_helpers.h"
 
 #include <gtest/gtest.h>

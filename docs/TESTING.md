@@ -12,6 +12,8 @@ ctest --test-dir build --output-on-failure
 
 `BUILD_API=ON` (the default) requires cpprestsdk and builds the separate `yt-converter-api-tests`
 binary; configuration fails when cpprestsdk is missing. Use `-DBUILD_API=OFF` for a CLI-only build.
+A Windows MSVC CLI-only build (`-DBUILD_API=OFF -DBUILD_TESTS=OFF`) is smoke-tested in CI; the
+POSIX/shell-based test fakes and API are not supported on Windows.
 `./quick-test.sh` is a wrapper around the same commands (`BUILD_API=OFF ./quick-test.sh` for CLI only).
 
 ## Static checks
@@ -31,8 +33,8 @@ Sanitizer builds use `-DYTCONV_SANITIZE=address,undefined` or `-DYTCONV_SANITIZE
 | Test | Purpose |
 |---|---|
 | `test_validation` | URL/ID table: watch, youtu.be, shorts, injection, foreign host, playlist, channel |
-| `test_process` | argv spawn, missing binary, non-zero exit, timeout kill; `ProcessLines.*` bound callback lines with the compiled `ytconv-output-writer` fixture (multi-megabyte newline-free output, giant line then progress, unterminated final line, throwing callback reaps the child, timeout, cancellation) |
-| `test_converter` | fake download/convert, temp cleanup, reuse, error mapping, audio vs video argv |
+| `test_process` | argv spawn, missing binary, non-zero exit, timeout kill; `ProcessLines.*` bound callback lines with the compiled `ytconv-output-writer` fixture (multi-megabyte newline-free output, giant line then progress, unterminated final line, throwing callback reaps the child, timeout, cancellation); `ProcessPipeline.*` pipes large streams, missing child, timeout, and cancellation |
+| `test_converter` | fake download/convert, temp cleanup, reuse, error mapping, audio vs video argv, optional streaming pipe (no source file, cached-source preference, failure classification) |
 | `test_media` | Real ffmpeg/ffprobe on locally generated media: MP3, WAV, MKV→MP4 remux, MP4 bypass, failed replacement. Skips only when the tools are absent; `YTCONV_REQUIRE_MEDIA_TESTS=1` turns that skip into a failure (CI sets it) |
 | `test_source_cache` | Leased generations survive eviction and refresh during an encode, TTL, cap order, all-leased pressure, oversized sources, failed refresh, extension changes, crashed downloads, two separate CLI processes |
 | `test_job_queue` | Per-job cancellation of shared operations (follower, original, MP3 vs shared WAV download, waiting job, all subscribers, queued, during encode, repeated, races, shutdown) and bounded subscriptions/history (sequential load, duplicate storm, TTL with an injected clock, count limit, config validation) |
@@ -91,4 +93,16 @@ curl -X POST http://127.0.0.1:8080/v1/conversions \
   -d '{"url":"https://youtu.be/VIDEO_ID","format":"mp3"}'
 ```
 
-`.github/workflows/integration.yml` is `workflow_dispatch` only and does not hit YouTube on every PR.
+### Live timing workflow
+
+`.github/workflows/integration.yml` is `workflow_dispatch` only and never runs on PRs. It requires
+an operator-supplied URL, either the `video_url` dispatch input or the `TEST_VIDEO_URL` repository
+variable, and installs a pinned `yt-dlp` (`yt_dlp_version` input, default `2024.12.23`) in a venv:
+
+```sh
+gh workflow run "Live integration" -f video_url='https://www.youtube.com/watch?v=VIDEO_ID'
+```
+
+The workflow builds the API, runs one conversion through `tests/live_timing.py` (safe to run
+locally against a fake-tool API too), checks for a non-empty output and no leftover `.partial`
+files, and uploads `timing.txt` and the API log as the `conversion-timing` artifact.

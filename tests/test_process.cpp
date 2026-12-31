@@ -1,5 +1,5 @@
 #include "file_lock.h"
-#include "process.h"
+#include "process_runner.h"
 #include "test_helpers.h"
 
 #include <gtest/gtest.h>
@@ -234,6 +234,93 @@ TEST(ProcessLines, ProgressLinesAreDelivered) {
     ASSERT_EQ(lines.lines.size(), 1u);
     EXPECT_EQ(lines.lines[0], "[download]  50.0% of ~100MB");
 }
+
+#ifndef _WIN32
+TEST(ProcessPipeline, StreamsLargeDataWithoutDeadlock) {
+    const auto dir = makeTestDir();
+    const auto saved = dir / "saved.bin";
+    yt::process::RunOptions options;
+    options.timeout_ms = 30000;
+    const auto result = yt::process::runPipeline(writer({"out:1048576:Q"}), options,
+                                                 writer({"save:" + saved.string()}), options);
+    EXPECT_EQ(result.first.exit_code, 0);
+    EXPECT_EQ(result.second.exit_code, 0);
+    EXPECT_TRUE(result.first_started);
+    EXPECT_TRUE(result.second_started);
+    EXPECT_GT(result.first_ms, 0u);
+    EXPECT_GT(result.second_ms, 0u);
+    EXPECT_EQ(std::filesystem::file_size(saved), 1048576u);
+}
+
+TEST(ProcessPipeline, MissingSecondBinaryIsNotFound) {
+    yt::process::RunOptions options;
+    options.timeout_ms = 5000;
+    const auto result =
+        yt::process::runPipeline(writer({"out:10:A"}), options, {"/no/such/ffmpeg"}, options);
+    EXPECT_TRUE(result.second.not_found);
+    EXPECT_EQ(result.second.exit_code, 127);
+}
+
+TEST(ProcessPipeline, TimeoutStopsBothChildren) {
+    const auto dir = makeTestDir();
+    const auto saved = dir / "saved.bin";
+    yt::process::RunOptions options;
+    options.timeout_ms = 400;
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = yt::process::runPipeline(writer({"spam:Z"}), options,
+                                                 writer({"save:" + saved.string()}), options);
+    EXPECT_TRUE(result.first.timed_out);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(5));
+}
+
+TEST(ProcessPipeline, CancellationStopsBothChildren) {
+    const auto dir = makeTestDir();
+    const auto saved = dir / "saved.bin";
+    yt::process::RunOptions options;
+    options.timeout_ms = 5000;
+    options.cancel = std::make_shared<std::atomic<bool>>(true);
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = yt::process::runPipeline(writer({"spam:Z"}), options,
+                                                 writer({"save:" + saved.string()}), options);
+    EXPECT_TRUE(result.first.canceled);
+    EXPECT_TRUE(result.second.canceled);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(5));
+}
+
+TEST(ProcessPipeline, ConsumerFailureStopsProducer) {
+    yt::process::RunOptions first;
+    first.timeout_ms = 8000;
+    yt::process::RunOptions second;
+    second.timeout_ms = 5000;
+    const auto started = std::chrono::steady_clock::now();
+    const auto result =
+        yt::process::runPipeline(writer({"sleep:30000"}), first, writer({"exit:7"}), second);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(3));
+    EXPECT_EQ(result.second.exit_code, 7);
+    EXPECT_NE(result.first.exit_code, 0);
+    EXPECT_FALSE(result.first.timed_out);
+    EXPECT_FALSE(result.second.timed_out);
+    EXPECT_FALSE(result.first.canceled);
+    EXPECT_FALSE(result.second.canceled);
+}
+
+TEST(ProcessPipeline, PumpReturnsToHonorTimeout) {
+    Lines lines;
+    yt::process::RunOptions first;
+    first.timeout_ms = 400;
+    first.capture_stdout = false;
+    auto second = callbackOptions(lines);
+    second.timeout_ms = 30000;
+    second.on_line = [](const std::string&, void*) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    const auto started = std::chrono::steady_clock::now();
+    const auto result =
+        yt::process::runPipeline(writer({"sleep:30000"}), first, writer({"errspam:x"}), second);
+    EXPECT_TRUE(result.first.timed_out);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(3));
+}
+#endif
 
 TEST(FileLock, AcquireCancelableHonorsProcessShutdown) {
     yt::process::resetShutdownForTests();

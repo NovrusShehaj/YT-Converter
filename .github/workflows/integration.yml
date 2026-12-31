@@ -2,87 +2,81 @@ name: Live integration
 
 on:
   workflow_dispatch:
+    inputs:
+      video_url:
+        description: "YouTube URL to convert (defaults to repository variable TEST_VIDEO_URL)"
+        required: false
+        type: string
+      yt_dlp_version:
+        description: "yt-dlp version to install"
+        required: false
+        default: "2024.12.23"
+        type: string
 
 jobs:
   live:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Require operator URL
+        env:
+          TEST_VIDEO_URL: ${{ inputs.video_url || vars.TEST_VIDEO_URL }}
         run: |
-          if [ -z "${{ vars.TEST_VIDEO_URL }}" ]; then
-            echo "Set the repository variable TEST_VIDEO_URL to a short video you are allowed to fetch."
+          if [ -z "${TEST_VIDEO_URL}" ]; then
+            echo "::error::Pass the workflow_dispatch input video_url or set the TEST_VIDEO_URL repository variable."
             exit 1
           fi
       - name: Install dependencies
+        env:
+          YT_DLP_VERSION: ${{ inputs.yt_dlp_version || '2024.12.23' }}
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y cmake g++ pkg-config libboost-dev libcpprest-dev libssl-dev ffmpeg python3-pip curl
-          pip3 install yt-dlp==2024.12.23
+          sudo apt-get install -y --no-install-recommends \
+            cmake g++ pkg-config libboost-dev libcpprest-dev libssl-dev ffmpeg \
+            python3-venv curl
+          python3 -m venv "$RUNNER_TEMP/ytconv-venv"
+          "$RUNNER_TEMP/ytconv-venv/bin/python" -m pip install --no-cache-dir \
+            "yt-dlp==${YT_DLP_VERSION}"
+          echo "$RUNNER_TEMP/ytconv-venv/bin" >> "$GITHUB_PATH"
       - name: Build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_API=ON -DBUILD_TESTS=OFF
           cmake --build build --parallel
       - name: Convert and record timings
         env:
-          TEST_VIDEO_URL: ${{ vars.TEST_VIDEO_URL }}
+          TEST_VIDEO_URL: ${{ inputs.video_url || vars.TEST_VIDEO_URL }}
         run: |
           set -euo pipefail
+          rm -rf /tmp/ytconv-out
           mkdir -p /tmp/ytconv-out
           YTCONV_ALLOW_UNAUTHENTICATED_LOCALHOST=1 \
           YTCONV_LOG_LEVEL=INFO \
           YTCONV_OUTPUT_DIR=/tmp/ytconv-out \
           ./build/yt2mp3-api --port 8765 > /tmp/ytconv-api.log 2>&1 &
           echo $! > /tmp/ytconv-api.pid
-          for _ in $(seq 1 50); do
-            if curl -fsS http://127.0.0.1:8765/v1/healthz >/dev/null; then
+          ready=0
+          for _ in $(seq 1 100); do
+            if curl -fsS --max-time 2 http://127.0.0.1:8765/v1/healthz >/dev/null; then
+              ready=1
               break
             fi
             sleep 0.2
           done
-          curl -fsS http://127.0.0.1:8765/v1/healthz >/dev/null
-          curl -sS -X POST http://127.0.0.1:8765/v1/conversions \
-            -H 'Content-Type: application/json' \
-            -d "$(python3 -c 'import json,os; print(json.dumps({"url": os.environ["TEST_VIDEO_URL"], "format": "mp3"}))')" \
-            -o /tmp/response.json
-          python3 - <<'PY'
-          import json, time, urllib.request, pathlib
-          body = json.load(open("/tmp/response.json"))
-          if body.get("status") == "success" and body.get("reused"):
-              job = body
-          else:
-              job_id = body["job_id"]
-              job = None
-              for _ in range(90):
-                  with urllib.request.urlopen(f"http://127.0.0.1:8765/v1/jobs/{job_id}") as response:
-                      job = json.load(response)
-                  if job["status"] in ("succeeded", "failed", "canceled"):
-                      break
-                  time.sleep(2)
-          print(json.dumps(job, indent=2))
-          if job.get("status") not in ("succeeded", "success"):
-              raise SystemExit(1)
-          # Field meanings: download_ms/convert_ms are the operation's stage durations;
-          # source_bytes is the downloaded source file size (not wire traffic); output_bytes is
-          # the published file size. See docs/API.md "Metrics".
-          lines = [
-              f"download_ms={job.get('download_ms', 0)}",
-              f"convert_ms={job.get('convert_ms', 0)}",
-              f"source_bytes={job.get('source_bytes', job.get('bytes', 0))}",
-              f"output_bytes={job.get('output_bytes', 0)}",
-              f"reused={job.get('reused', False)}",
-          ]
-          with urllib.request.urlopen("http://127.0.0.1:8765/v1/metrics") as response:
-              metrics = json.load(response)
-          for key in ("downloads_total", "download_ms_total", "source_bytes_downloaded",
-                      "encodes_total", "convert_ms_total", "bytes_written"):
-              lines.append(f"metrics.{key}={metrics.get(key, 0)}")
-          pathlib.Path("/tmp/timing.txt").write_text("\n".join(lines) + "\n")
-          print("\n".join(lines))
-          PY
-          output=$(find /tmp/ytconv-out -name '*.mp3' -size +0c | head -n 1)
+          if [ "$ready" != "1" ]; then
+            cat /tmp/ytconv-api.log >&2
+            exit 1
+          fi
+          python3 tests/live_timing.py --base-url http://127.0.0.1:8765 \
+            --video-url "$TEST_VIDEO_URL" --timing-file /tmp/timing.txt
+          output=$(find /tmp/ytconv-out -maxdepth 1 -name '*.mp3' -size +0c | head -n 1)
           if [ -z "$output" ]; then
-            echo "Output file is missing or empty"
+            echo "Output file is missing or empty" >&2
+            exit 1
+          fi
+          if find /tmp/ytconv-out -maxdepth 1 -name '*.partial' | grep -q .; then
+            echo "A temporary .partial file was left behind" >&2
             exit 1
           fi
           ls -la "$output"
@@ -94,6 +88,7 @@ jobs:
           path: |
             /tmp/timing.txt
             /tmp/ytconv-api.log
+          if-no-files-found: warn
       - name: Stop API
         if: always()
         run: |

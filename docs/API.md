@@ -243,7 +243,9 @@ outcomes are counted once per client job. Gauges are absolute values read from q
 | `ready_checks` / `ready_spawns` | probe | Readiness checks and those that spawned tool probes |
 
 Job status fields `download_ms` and `convert_ms` describe the operation the job used (a job that
-shared a download shows that download's duration); they never add to the totals again.
+shared a download shows that download's duration); they never add to the totals again. With
+`YTCONV_STREAMING_PIPE`, audio runs overlap download and encode, so those stage durations overlap
+and `source_bytes` / `source_bytes_downloaded` are 0 because no source file is retained.
 `source_bytes` is the size of the source file used, `output_bytes` the size of the output,
 `bytes` a compatibility alias of `source_bytes`, and `shared_download`/`source_cache_hit` say how
 the source was obtained.
@@ -265,6 +267,7 @@ All responses include `Cache-Control: no-store`. There is no `Access-Control-All
 | `YTCONV_JOB_HISTORY_TTL_SEC` | `3600` | Lifetime of a terminal job snapshot after it finished |
 | `YTCONV_DOWNLOAD_TIMEOUT_SEC` | `600` | yt-dlp timeout |
 | `YTCONV_CONVERT_TIMEOUT_SEC` | `300` | ffmpeg timeout |
+| `YTCONV_MP3_BITRATE` | `192k` | MP3 bitrate: `128k`, `160k`, `192k`, `256k`, `320k` |
 | `YTCONV_CONCURRENT_FRAGMENTS` | `4` | yt-dlp fragment concurrency |
 | `YTCONV_FRAGMENT_RETRIES` | `10` | yt-dlp fragment retries |
 | `YTCONV_READY_TTL_SEC` | `60` | Readiness probe cache TTL |
@@ -276,3 +279,4 @@ All responses include `Cache-Control: no-store`. There is no `Access-Control-All
 | `YTCONV_MAX_CONNECTIONS` | `128` | Open client connections (must be ≥ pending reads) |
 | `YTCONV_REUSE_COMPLETED` | `1` | `0` disables completed-output reuse (every request re-encodes) |
 | `YTCONV_SYNC_CONVERSIONS` | unset | `1` keeps the `POST /v1/conversions` response open until the job finishes |
+| `YTCONV_STREAMING_PIPE` | unset | POSIX only: pipe audio downloads directly to ffmpeg; skips source-cache writes and cross-format download sharing |

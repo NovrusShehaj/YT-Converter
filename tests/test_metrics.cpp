@@ -4,7 +4,7 @@
 #include "error.h"
 #include "job_queue.h"
 #include "metrics.h"
-#include "process.h"
+#include "process_runner.h"
 #include "test_helpers.h"
 
 #include <gtest/gtest.h>
@@ -291,4 +291,29 @@ TEST_F(MetricsTest, RefreshDownloadsAgainEvenWithAFreshCache) {
                   {"outputs_published_total", 1},
                   {"bytes_written", 10}},
                  "refresh");
+}
+
+TEST_F(MetricsTest, StreamingAudioCountsOneDownloadAndOneEncode) {
+    yt::jobs::Queue queue;
+    queue.start(1, 4);
+    auto req = request("mp3");
+    req.config.streaming_pipe = true;
+    const auto before = Snapshot::take();
+    ASSERT_EQ(queue.submit(req, kVideo, "stream").kind, SubmitKind::Queued);
+    ASSERT_TRUE(waitTerminal(queue, "stream"));
+    const auto found = queue.find("stream");
+    ASSERT_TRUE(found.has_value());
+    EXPECT_EQ(found->state, JobState::Succeeded);
+    EXPECT_EQ(found->source_bytes, 0u);
+    EXPECT_FALSE(found->source_cache_hit);
+    expectDeltas(Snapshot::take().since(before),
+                 {{"jobs_started", 1},
+                  {"jobs_succeeded", 1},
+                  {"downloads_total", 1},
+                  {"encodes_total", 1},
+                  {"outputs_published_total", 1},
+                  {"bytes_written", 10}},
+                 "streaming audio");
+    queue.stop();
+    expectQuiescentGauges();
 }
