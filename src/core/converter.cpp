@@ -256,12 +256,10 @@ const char* outputMuxer(const std::string& format) {
     return "mp4";
 }
 
-void linkOrCopy(const fs::path& source, const fs::path& partial) {
-    std::error_code ec;
-    fs::create_hard_link(source, partial, ec);
-    if (ec) {
-        fs::copy_file(source, partial, fs::copy_options::overwrite_existing);
-    }
+// Copy onto an independent inode. A hard link would make the user-editable output and the
+// supposedly immutable cached source share bytes.
+void copyCachedSource(const fs::path& source, const fs::path& partial) {
+    fs::copy_file(source, partial, fs::copy_options::overwrite_existing);
 }
 
 std::uintmax_t usableSize(const fs::path& path) {
@@ -730,7 +728,7 @@ ConversionResult processVideo(const ConversionRequest& rawRequest) {
         const bool alreadyMp4 = !audioOnly && lease->source().extension() == ".mp4";
         if (alreadyMp4) {
             logger.info("Skipping ffmpeg remux for MP4");
-            linkOrCopy(lease->source(), partial.path);
+            copyCachedSource(lease->source(), partial.path);
         } else {
             const auto convertStart = std::chrono::steady_clock::now();
             try {

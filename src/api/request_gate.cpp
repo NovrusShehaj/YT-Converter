@@ -178,10 +178,15 @@ struct Connection {
 
     std::string outbound; // to upstream
     std::size_t outbound_sent = 0;
+    std::string interim; // 100 Continue, never mixed with the upstream response
+    std::size_t interim_sent = 0;
     std::string response; // to client
     std::size_t response_sent = 0;
     bool upstream_eof = false;
     bool response_rewritten = false;
+    // Client called shutdown(SHUT_WR) or otherwise will send no more bytes. The socket may still
+    // accept the response, so the gate must not close it.
+    bool client_input_closed = false;
     std::size_t linger_left = kLingerBytes;
 };
 
@@ -610,6 +615,7 @@ void RequestGate::Impl::handleClientRead(Connection& conn) {
     std::string lengthValue;
     bool chunked = false;
     bool otherEncoding = false;
+    std::string expect;
     for (const auto& [name, value] : conn.headers) {
         const std::string key = lower(name);
         if (key == "content-length") {
@@ -621,7 +627,20 @@ void RequestGate::Impl::handleClientRead(Connection& conn) {
             } else {
                 otherEncoding = true;
             }
+        } else if (key == "expect") {
+            const std::string normalized = lower(trim(value));
+            if (!expect.empty() && expect != normalized) {
+                bump([](GateStats& s) { ++s.rejected_malformed; });
+                reject(conn, 417, "Expectation Failed", "Unsupported Expect header");
+                return;
+            }
+            expect = normalized;
         }
+    }
+    if (!expect.empty() && expect != "100-continue") {
+        bump([](GateStats& s) { ++s.rejected_malformed; });
+        reject(conn, 417, "Expectation Failed", "Unsupported Expect header");
+        return;
     }
     if (otherEncoding || (chunked && lengthHeaders > 0) || lengthHeaders > 1) {
         bump([](GateStats& s) { ++s.rejected_malformed; });
@@ -655,6 +674,15 @@ void RequestGate::Impl::handleClientRead(Connection& conn) {
     } else {
         forward(conn);
         return;
+    }
+    // Clients that sent Expect: 100-continue wait for the interim response before the body.
+    if (expect == "100-continue" && rest.empty()) {
+        conn.interim = "HTTP/1.1 100 Continue\r\n\r\n";
+        conn.interim_sent = 0;
+        writeToClient(conn);
+        if (conn.phase == Phase::Done) {
+            return;
+        }
     }
     if (!rest.empty()) {
         consumeBody(conn, rest.data(), rest.size());
@@ -723,6 +751,19 @@ void RequestGate::Impl::relayFromUpstream(Connection& conn) {
 }
 
 void RequestGate::Impl::writeToClient(Connection& conn) {
+    while (conn.interim_sent < conn.interim.size()) {
+        const ssize_t n = ::send(conn.client, conn.interim.data() + conn.interim_sent,
+                                 conn.interim.size() - conn.interim_sent, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EINTR) {
+                return;
+            }
+            finish(conn);
+            return;
+        }
+        conn.interim_sent += static_cast<std::size_t>(n);
+        conn.deadline = Clock::now() + std::chrono::milliseconds(limits.write_timeout_ms);
+    }
     while (conn.response_sent < conn.response.size()) {
         const ssize_t n = ::send(conn.client, conn.response.data() + conn.response_sent,
                                  conn.response.size() - conn.response_sent, MSG_NOSIGNAL);
@@ -741,8 +782,9 @@ void RequestGate::Impl::writeToClient(Connection& conn) {
         conn.response_sent = 0;
     }
     const bool complete =
-        conn.phase == Phase::Responding || (conn.phase == Phase::Relaying && conn.upstream_eof &&
-                                            conn.response_sent >= conn.response.size());
+        conn.phase == Phase::Responding ||
+        (conn.phase == Phase::Relaying && conn.upstream_eof &&
+         conn.interim_sent >= conn.interim.size() && conn.response_sent >= conn.response.size());
     if (complete) {
         // Half-close, then discard at most kLingerBytes for at most kLingerTime so the client
         // reads the response instead of a reset caused by unread request bytes.
@@ -772,18 +814,31 @@ void RequestGate::Impl::loop() {
             case Phase::Head:
             case Phase::Body:
             case Phase::Chunked:
+                clientEvents = POLLIN;
+                if (conn.interim_sent < conn.interim.size()) {
+                    clientEvents |= POLLOUT; // 100 Continue queued before the body
+                }
+                break;
             case Phase::Lingering:
                 clientEvents = POLLIN;
                 break;
             case Phase::Connecting:
             case Phase::Sending:
                 upstreamEvents = POLLOUT;
-                clientEvents = POLLIN; // notice a client that goes away
+                if (!conn.client_input_closed) {
+                    clientEvents = POLLIN; // notice a client that goes away
+                }
+                if (conn.interim_sent < conn.interim.size()) {
+                    clientEvents |= POLLOUT; // finish sending 100 Continue
+                }
                 break;
             case Phase::Relaying:
-                clientEvents = POLLIN;
-                if (conn.response_sent < conn.response.size() &&
-                    (conn.response_rewritten || conn.upstream_eof)) {
+                if (!conn.client_input_closed) {
+                    clientEvents = POLLIN;
+                }
+                if (conn.interim_sent < conn.interim.size() ||
+                    (conn.response_sent < conn.response.size() &&
+                     (conn.response_rewritten || conn.upstream_eof))) {
                     clientEvents |= POLLOUT;
                 }
                 if (conn.upstream >= 0 && conn.response.size() < kRelayBuffer) {
@@ -841,7 +896,12 @@ void RequestGate::Impl::loop() {
             case Phase::Head:
             case Phase::Body:
             case Phase::Chunked:
-                handleClientRead(*conn);
+                if (revents & POLLOUT) {
+                    writeToClient(*conn);
+                }
+                if (conn->phase != Phase::Done && (revents & (POLLIN | POLLHUP | POLLERR))) {
+                    handleClientRead(*conn);
+                }
                 break;
             case Phase::Connecting:
             case Phase::Sending:
@@ -849,11 +909,20 @@ void RequestGate::Impl::loop() {
                 if (revents & POLLOUT) {
                     writeToClient(*conn);
                 }
-                if (conn->phase != Phase::Done && (revents & (POLLIN | POLLHUP | POLLERR))) {
-                    // Extra client bytes after the request are discarded; EOF ends the exchange.
+                if (conn->phase != Phase::Done && (revents & POLLERR)) {
+                    bump([](GateStats& s) { ++s.client_disconnects; });
+                    finish(*conn);
+                    break;
+                }
+                if (conn->phase != Phase::Done && !conn->client_input_closed &&
+                    (revents & (POLLIN | POLLHUP))) {
+                    // Extra client bytes after the request are discarded. A read-side EOF
+                    // (shutdown(SHUT_WR)) only means no more request bytes; keep relaying.
                     char discard[kChunk];
                     const ssize_t n = ::recv(conn->client, discard, sizeof(discard), 0);
-                    if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
+                    if (n == 0) {
+                        conn->client_input_closed = true;
+                    } else if (n < 0 && errno != EAGAIN && errno != EINTR) {
                         bump([](GateStats& s) { ++s.client_disconnects; });
                         finish(*conn);
                     }
@@ -884,10 +953,12 @@ void RequestGate::Impl::loop() {
         // Relaying connections flush as soon as data or EOF arrives.
         for (auto& conn : connections) {
             if (conn.phase == Phase::Relaying && conn.client >= 0 &&
-                conn.response_sent < conn.response.size() &&
-                (conn.response_rewritten || conn.upstream_eof)) {
+                (conn.interim_sent < conn.interim.size() ||
+                 (conn.response_sent < conn.response.size() &&
+                  (conn.response_rewritten || conn.upstream_eof)))) {
                 writeToClient(conn);
             } else if (conn.phase == Phase::Relaying && conn.upstream_eof &&
+                       conn.interim_sent >= conn.interim.size() &&
                        conn.response_sent >= conn.response.size()) {
                 writeToClient(conn);
             }

@@ -27,8 +27,9 @@ class FileLock {
     static FileLock acquire(const std::filesystem::path& path, Mode mode);
     // Returns an unlocked FileLock (held() == false) if another holder conflicts.
     static FileLock tryAcquire(const std::filesystem::path& path, Mode mode);
-    // Polls until held, `cancel` is set, or `timeout` passes. Returns an unlocked FileLock on
-    // cancellation or timeout, so waiting never outlives the caller's interest.
+    // Polls until held, `cancel` is set, process shutdown is requested, or `timeout` passes.
+    // Returns an unlocked FileLock on cancellation, shutdown, or timeout, so waiting never
+    // outlives the caller's interest.
     static FileLock acquireCancelable(const std::filesystem::path& path, Mode mode,
                                       const std::shared_ptr<std::atomic<bool>>& cancel,
                                       std::chrono::milliseconds timeout);
