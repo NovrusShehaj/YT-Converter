@@ -97,10 +97,11 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_API=OFF -DBUILD_TESTS=OFF -DYTCONV_WERROR=ON
       - name: Build
         run: cmake --build build --config Release --parallel
-      - name: Smoke test
-        run: |
-          .\build\Release\yt2mp3-cli.exe --help | Out-Null
-          .\build\Release\yt2mp3-cli.exe --version
+      - name: Smoke test relocated CLI installation
+        run: >
+          cmake -D BUILD_DIR=build -D CONFIG=Release
+          -D EXPECT_API=OFF -D EXE_SUFFIX=.exe
+          -P tests/installed_smoke.cmake
 
   clean-checkout:
     name: Configure tracked files from a different directory

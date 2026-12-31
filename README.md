@@ -94,7 +94,7 @@ Examples:
 | `--no-unicode` | ASCII status markers |
 | `-v` / `-q` | Debug or errors-only logging |
 
-Exit codes: `0` success, `2` validation, `3` missing tools, `4` download, `5` convert, `130` canceled.
+Exit codes: `0` success, `2` validation, `3` missing tools or invalid environment configuration, `4` download, `5` convert, `130` canceled.
 
 Finished files are `<output-dir>/<id>.<fmt>`. The absolute path is printed on success.
 
