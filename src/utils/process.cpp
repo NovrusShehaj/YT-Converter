@@ -1,5 +1,6 @@
 #include "process.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -23,7 +24,9 @@
 #include <windows.h>
 #endif
 
+#ifndef _WIN32
 extern char** environ;
+#endif
 
 namespace yt::process {
 namespace {
@@ -39,6 +42,48 @@ void appendBounded(std::string& buffer, const char* data, std::size_t n, std::si
     buffer.append(data, n);
     if (buffer.size() > maxBytes) {
         buffer.erase(0, buffer.size() - maxBytes);
+    }
+}
+
+// Pending callback line for one stream. Its storage never exceeds RunOptions::max_line_bytes.
+struct LineBuffer {
+    std::string pending;
+    bool discarding = false;
+};
+
+void deliverLine(LineBuffer& line, const RunOptions& options) {
+    // Reset before invoking the callback so a throwing callback leaves consistent state.
+    std::string text;
+    text.swap(line.pending);
+    line.discarding = false;
+    options.on_line(text, options.on_line_user);
+}
+
+void consumeChunk(std::string& buffer, LineBuffer& line, const char* data, std::size_t n,
+                  const RunOptions& options, RunResult& result) {
+    appendBounded(buffer, data, n, options.max_output_bytes);
+    if (options.on_line == nullptr) {
+        return;
+    }
+    const std::size_t limit = std::max<std::size_t>(1, options.max_line_bytes);
+    for (std::size_t i = 0; i < n; ++i) {
+        const char c = data[i];
+        if (c == '\n') {
+            deliverLine(line, options);
+        } else if (c == '\r') {
+            continue;
+        } else if (line.pending.size() < limit) {
+            line.pending.push_back(c);
+            result.peak_line_bytes = std::max(result.peak_line_bytes, line.pending.size());
+        } else {
+            line.discarding = true;
+        }
+    }
+}
+
+void flushPending(LineBuffer& line, const RunOptions& options) {
+    if (options.on_line != nullptr && (!line.pending.empty() || line.discarding)) {
+        deliverLine(line, options);
     }
 }
 
@@ -109,17 +154,53 @@ int makePipe(int fds[2]) {
 #endif
 }
 
-void drainFd(int fd, std::string& buffer, std::size_t maxBytes) {
-    char chunk[1024];
+void setNonBlocking(int fd) {
+    const int flags = ::fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) {
+        ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
+}
+
+// Reads whatever is available without blocking. A grandchild that inherited the pipe can keep it
+// open after the direct child exits, so a blocking drain could hang forever.
+void drainFd(int fd, std::string& buffer, LineBuffer& line, const RunOptions& options,
+             RunResult& result) {
+    char chunk[4096];
     while (true) {
         const ssize_t n = ::read(fd, chunk, sizeof(chunk));
         if (n > 0) {
-            appendBounded(buffer, chunk, static_cast<std::size_t>(n), maxBytes);
+            consumeChunk(buffer, line, chunk, static_cast<std::size_t>(n), options, result);
+            continue;
+        }
+        if (n < 0 && errno == EINTR) {
             continue;
         }
         break;
     }
 }
+
+// Owns a spawned child until it is reaped. If run() unwinds early (for example a throwing line
+// callback), the destructor kills the process group, reaps the child, and unregisters it.
+class ChildGuard {
+  public:
+    explicit ChildGuard(pid_t pid) : pid_(pid) { registerChild(pid_); }
+    ChildGuard(const ChildGuard&) = delete;
+    ChildGuard& operator=(const ChildGuard&) = delete;
+    ~ChildGuard() {
+        if (!reaped_) {
+            killProcessGroup(pid_, SIGKILL);
+            int status = 0;
+            while (::waitpid(pid_, &status, 0) < 0 && errno == EINTR) {
+            }
+        }
+        unregisterChild(pid_);
+    }
+    void markReaped() { reaped_ = true; }
+
+  private:
+    pid_t pid_;
+    bool reaped_ = false;
+};
 
 RunResult runPosix(const std::vector<std::string>& argv, const RunOptions& options) {
     RunResult result;
@@ -208,7 +289,8 @@ RunResult runPosix(const std::vector<std::string>& argv, const RunOptions& optio
     }
 
     pid_t pid = 0;
-    const int spawnRc = posix_spawnp(&pid, owned[0].c_str(), &actions, &attrs, ptrs.data(), environ);
+    const int spawnRc =
+        posix_spawnp(&pid, owned[0].c_str(), &actions, &attrs, ptrs.data(), environ);
     if (outPipe[1] >= 0) {
         ::close(outPipe[1]);
         outPipe[1] = -1;
@@ -220,10 +302,12 @@ RunResult runPosix(const std::vector<std::string>& argv, const RunOptions& optio
     if (outPipe[0] >= 0) {
         outRead = Fd(outPipe[0]);
         outPipe[0] = -1;
+        setNonBlocking(outRead.fd);
     }
     if (errPipe[0] >= 0) {
         errRead = Fd(errPipe[0]);
         errPipe[0] = -1;
+        setNonBlocking(errRead.fd);
     }
     cleanupSpawn();
 
@@ -234,21 +318,39 @@ RunResult runPosix(const std::vector<std::string>& argv, const RunOptions& optio
         return result;
     }
 
-    registerChild(pid);
+    ChildGuard child(pid);
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(options.timeout_ms);
     bool timedOut = false;
     bool canceled = false;
+    bool cancelArmed = false;
+    auto cancelKillAt = std::chrono::steady_clock::time_point{};
+    LineBuffer outLine;
+    LineBuffer errLine;
+
+    auto armCancel = [&]() {
+        if (cancelArmed || timedOut) {
+            return;
+        }
+        canceled = true;
+        cancelArmed = true;
+        killProcessGroup(pid, SIGTERM);
+        cancelKillAt = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    };
 
     while (true) {
-        if (g_shutdown.load()) {
-            canceled = true;
-            killProcessGroup(pid, SIGTERM);
+        const auto now = std::chrono::steady_clock::now();
+        const bool cancelRequested = g_shutdown.load() ||
+                                     (options.cancel && options.cancel->load()) ||
+                                     (options.should_cancel && options.should_cancel());
+        if (cancelRequested) {
+            armCancel();
+        }
+        if (cancelArmed && now >= cancelKillAt) {
             killProcessGroup(pid, SIGKILL);
         }
-        if (std::chrono::steady_clock::now() >= deadline) {
+        if (!timedOut && !cancelArmed && now >= deadline) {
             timedOut = true;
-            killProcessGroup(pid, SIGTERM);
             killProcessGroup(pid, SIGKILL);
         }
 
@@ -270,22 +372,22 @@ RunResult runPosix(const std::vector<std::string>& argv, const RunOptions& optio
         }
         if (nfds > 0) {
             ::poll(fds, nfds, 100);
-            char chunk[1024];
-            if (outIndex >= 0 && (fds[outIndex].revents & POLLIN)) {
+            char chunk[4096];
+            if (outIndex >= 0 && (fds[outIndex].revents & (POLLIN | POLLHUP | POLLERR))) {
                 const ssize_t n = ::read(outRead.fd, chunk, sizeof(chunk));
                 if (n > 0) {
-                    appendBounded(result.stdout_text, chunk, static_cast<std::size_t>(n),
-                                  options.max_output_bytes);
-                } else if (n == 0) {
+                    consumeChunk(result.stdout_text, outLine, chunk, static_cast<std::size_t>(n),
+                                 options, result);
+                } else if (n == 0 || (errno != EAGAIN && errno != EINTR)) {
                     outRead.close();
                 }
             }
-            if (errIndex >= 0 && (fds[errIndex].revents & POLLIN)) {
+            if (errIndex >= 0 && (fds[errIndex].revents & (POLLIN | POLLHUP | POLLERR))) {
                 const ssize_t n = ::read(errRead.fd, chunk, sizeof(chunk));
                 if (n > 0) {
-                    appendBounded(result.stderr_text, chunk, static_cast<std::size_t>(n),
-                                  options.max_output_bytes);
-                } else if (n == 0) {
+                    consumeChunk(result.stderr_text, errLine, chunk, static_cast<std::size_t>(n),
+                                 options, result);
+                } else if (n == 0 || (errno != EAGAIN && errno != EINTR)) {
                     errRead.close();
                 }
             }
@@ -294,12 +396,15 @@ RunResult runPosix(const std::vector<std::string>& argv, const RunOptions& optio
         int status = 0;
         const pid_t waited = ::waitpid(pid, &status, WNOHANG);
         if (waited == pid) {
+            child.markReaped();
             if (outRead.fd >= 0) {
-                drainFd(outRead.fd, result.stdout_text, options.max_output_bytes);
+                drainFd(outRead.fd, result.stdout_text, outLine, options, result);
             }
             if (errRead.fd >= 0) {
-                drainFd(errRead.fd, result.stderr_text, options.max_output_bytes);
+                drainFd(errRead.fd, result.stderr_text, errLine, options, result);
             }
+            flushPending(outLine, options);
+            flushPending(errLine, options);
             if (WIFEXITED(status)) {
                 result.exit_code = WEXITSTATUS(status);
             } else if (WIFSIGNALED(status)) {
@@ -312,20 +417,17 @@ RunResult runPosix(const std::vector<std::string>& argv, const RunOptions& optio
         }
     }
 
-    unregisterChild(pid);
     result.timed_out = timedOut;
     result.canceled = canceled && !timedOut;
     return result;
 }
-
 #else
 
 std::wstring utf8ToWide(const std::string& value) {
     if (value.empty()) {
         return std::wstring();
     }
-    const int needed =
-        MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, nullptr, 0);
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, nullptr, 0);
     std::wstring out(static_cast<std::size_t>(needed), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, out.data(), needed);
     if (!out.empty() && out.back() == L'\0') {
@@ -437,38 +539,94 @@ RunResult runWindows(const std::vector<std::string>& argv, const RunOptions& opt
     CloseHandle(pi.hThread);
     registerChild(pi.hProcess);
 
-    const DWORD waitMs = options.timeout_ms < 0 ? INFINITE : static_cast<DWORD>(options.timeout_ms);
-    const DWORD waited = WaitForSingleObject(pi.hProcess, waitMs);
-    if (waited == WAIT_TIMEOUT || g_shutdown.load()) {
-        result.timed_out = waited == WAIT_TIMEOUT;
-        result.canceled = g_shutdown.load() && waited != WAIT_TIMEOUT;
-        TerminateProcess(pi.hProcess, 1);
-        WaitForSingleObject(pi.hProcess, 5000);
+    // Releases the process and pipe handles on every exit path. If run() unwinds before the child
+    // has exited (for example a throwing line callback), the child is terminated first.
+    struct WinChildGuard {
+        HANDLE process;
+        HANDLE& out;
+        HANDLE& err;
+        bool exited = false;
+        ~WinChildGuard() {
+            if (!exited) {
+                TerminateProcess(process, 1);
+                WaitForSingleObject(process, 5000);
+            }
+            if (out) {
+                CloseHandle(out);
+                out = nullptr;
+            }
+            if (err) {
+                CloseHandle(err);
+                err = nullptr;
+            }
+            unregisterChild(process);
+            CloseHandle(process);
+        }
+    } guard{pi.hProcess, outRead, errRead};
+
+    const auto deadline =
+        std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(options.timeout_ms < 0 ? 86400000 : options.timeout_ms);
+    bool cancelArmed = false;
+    auto cancelKillAt = std::chrono::steady_clock::time_point{};
+    LineBuffer outLine;
+    LineBuffer errLine;
+    DWORD waited = WAIT_TIMEOUT;
+
+    auto pump = [&](HANDLE handle, std::string& dest, LineBuffer& line) {
+        if (!handle) {
+            return;
+        }
+        DWORD available = 0;
+        if (!PeekNamedPipe(handle, nullptr, 0, nullptr, &available, nullptr)) {
+            return;
+        }
+        while (available > 0) {
+            char chunk[4096];
+            const DWORD toRead =
+                available > sizeof(chunk) ? static_cast<DWORD>(sizeof(chunk)) : available;
+            DWORD n = 0;
+            if (!ReadFile(handle, chunk, toRead, &n, nullptr) || n == 0) {
+                break;
+            }
+            consumeChunk(dest, line, chunk, n, options, result);
+            available -= n;
+        }
+    };
+
+    while (true) {
+        const auto now = std::chrono::steady_clock::now();
+        const bool cancelRequested = g_shutdown.load() ||
+                                     (options.cancel && options.cancel->load()) ||
+                                     (options.should_cancel && options.should_cancel());
+        if (cancelRequested && !cancelArmed && !result.timed_out) {
+            result.canceled = true;
+            cancelArmed = true;
+            cancelKillAt = now + std::chrono::seconds(2);
+            GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pi.dwProcessId);
+        }
+        if ((cancelArmed && now >= cancelKillAt) ||
+            (!result.timed_out && !cancelArmed && now >= deadline)) {
+            if (!cancelArmed && now >= deadline) {
+                result.timed_out = true;
+            }
+            TerminateProcess(pi.hProcess, 1);
+        }
+        pump(outRead, result.stdout_text, outLine);
+        pump(errRead, result.stderr_text, errLine);
+        waited = WaitForSingleObject(pi.hProcess, 50);
+        if (waited == WAIT_OBJECT_0) {
+            guard.exited = true;
+            pump(outRead, result.stdout_text, outLine);
+            pump(errRead, result.stderr_text, errLine);
+            flushPending(outLine, options);
+            flushPending(errLine, options);
+            break;
+        }
     }
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
     result.exit_code = static_cast<int>(code);
-
-    auto readHandle = [&](HANDLE handle, std::string& dest) {
-        if (!handle) {
-            return;
-        }
-        char chunk[1024];
-        DWORD n = 0;
-        while (ReadFile(handle, chunk, sizeof(chunk), &n, nullptr) && n > 0) {
-            appendBounded(dest, chunk, n, options.max_output_bytes);
-        }
-    };
-    readHandle(outRead, result.stdout_text);
-    readHandle(errRead, result.stderr_text);
-    if (outRead) {
-        CloseHandle(outRead);
-    }
-    if (errRead) {
-        CloseHandle(errRead);
-    }
-    unregisterChild(pi.hProcess);
-    CloseHandle(pi.hProcess);
     return result;
 }
 
@@ -497,25 +655,16 @@ RunResult run(const std::vector<std::string>& argv, const RunOptions& options) {
 }
 
 void requestShutdown() {
+    // Async-signal-safe. The wait loop sends SIGTERM, then SIGKILL after 2 seconds.
     g_shutdown.store(true);
-    std::lock_guard<std::mutex> lock(g_mutex);
-#ifndef _WIN32
-    for (long long pid : g_children) {
-        killProcessGroup(static_cast<pid_t>(pid), SIGTERM);
-    }
-    for (long long pid : g_children) {
-        killProcessGroup(static_cast<pid_t>(pid), SIGKILL);
-    }
-#else
-    for (long long handleValue : g_children) {
-        HANDLE handle = reinterpret_cast<HANDLE>(handleValue);
-        TerminateProcess(handle, 1);
-    }
-#endif
 }
 
-bool shutdownRequested() { return g_shutdown.load(); }
+bool shutdownRequested() {
+    return g_shutdown.load();
+}
 
-void resetShutdownForTests() { g_shutdown.store(false); }
+void resetShutdownForTests() {
+    g_shutdown.store(false);
+}
 
 } // namespace yt::process

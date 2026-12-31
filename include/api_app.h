@@ -2,6 +2,7 @@
 #define YT_CONVERTER_API_APP_H
 
 #include "config.h"
+#include "request_gate.h"
 
 #include <memory>
 #include <string>
@@ -9,7 +10,7 @@
 namespace yt::api {
 
 class ApiServer {
-public:
+  public:
     explicit ApiServer(Config config);
     ~ApiServer();
 
@@ -22,8 +23,12 @@ public:
     bool isRunning() const;
     std::string listenUrl() const;
     int port() const;
+    // Request-intake counters from the gate (test instrumentation and diagnostics).
+    GateStats requestStats() const;
+    // Port of the private loopback listener behind the gate (tests only).
+    int internalPortForTests() const;
 
-private:
+  private:
     class Impl;
     std::unique_ptr<Impl> impl_;
 };

@@ -2,6 +2,16 @@
 set -euo pipefail
 LOGDIR="${YTCONV_FAKE_LOG_DIR:-.}"
 mkdir -p "$LOGDIR"
+
+if [[ "${1:-}" == "--version" ]]; then
+  echo 1 >> "$LOGDIR/yt-dlp.version.count"
+  if [[ -n "${YTCONV_FAKE_VERSION_SLEEP:-}" ]]; then
+    sleep "$YTCONV_FAKE_VERSION_SLEEP"
+  fi
+  echo "2024.12.23-fake"
+  exit 0
+fi
+
 printf '%s\n' "$@" > "$LOGDIR/yt-dlp.argv"
 echo 1 >> "$LOGDIR/yt-dlp.count"
 
@@ -14,9 +24,34 @@ for arg in "$@"; do
   prev="$arg"
 done
 
+# Download barrier: announce started.<pid> and wait for "release" (bounded) before producing output.
+if [[ -n "${YTCONV_YTDLP_GATE_DIR:-}" ]]; then
+  touch "$YTCONV_YTDLP_GATE_DIR/started.$$"
+  for _ in $(seq 1 600); do
+    [[ -e "$YTCONV_YTDLP_GATE_DIR/release" ]] && break
+    sleep 0.05
+  done
+fi
+
+if [[ -n "${YTCONV_FAKE_SLEEP:-}" ]]; then
+  sleep "$YTCONV_FAKE_SLEEP"
+fi
+
 if [[ -n "$out" ]]; then
-  out="${out//\%(ext)s/mp4}"
-  mkdir -p "$(dirname "$out")"
-  printf 'FAKE' > "$out"
+  mkdir -p -- "$(dirname -- "$out")"
+  ext="${YTCONV_FAKE_EXT:-mp4}"
+  if [[ -n "${YTCONV_FAKE_SOURCE:-}" ]]; then
+    # Serve a locally generated media fixture instead of placeholder bytes.
+    ext="${YTCONV_FAKE_SOURCE##*.}"
+  fi
+  final_out="$out"
+  if [[ "$out" == *"%(ext)s"* ]]; then
+    final_out="${out//\%(ext)s/$ext}"
+  fi
+  if [[ -n "${YTCONV_FAKE_SOURCE:-}" ]]; then
+    cp -- "$YTCONV_FAKE_SOURCE" "$final_out"
+  else
+    printf '%s' "${YTCONV_FAKE_CONTENT:-FAKE}" > "$final_out"
+  fi
 fi
 exit 0

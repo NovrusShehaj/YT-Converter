@@ -31,6 +31,22 @@ bool envFlag(const char* name) {
     return value == "1" || value == "true" || value == "yes" || value == "on";
 }
 
+bool envBool(const char* name, bool fallback) {
+    std::string value = trimCopy(envOr(name, ""));
+    if (value.empty()) {
+        return fallback;
+    }
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (value == "1" || value == "true" || value == "yes" || value == "on") {
+        return true;
+    }
+    if (value == "0" || value == "false" || value == "no" || value == "off") {
+        return false;
+    }
+    throw Error(ErrorCode::ConfigError, std::string(name) + " must be 1 or 0");
+}
+
 int envInt(const char* name, int fallback, int minValue, int maxValue) {
     const std::string raw = trimCopy(envOr(name, ""));
     if (raw.empty()) {
@@ -50,6 +66,56 @@ int envInt(const char* name, int fallback, int minValue, int maxValue) {
 }
 
 } // namespace
+
+int64_t parseHumanSize(const std::string& value) {
+    if (value.empty()) {
+        throw Error(ErrorCode::ConfigError, "YTCONV_MAX_FILESIZE is empty");
+    }
+    std::string v = value;
+    std::transform(v.begin(), v.end(), v.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    int64_t multiplier = 1;
+    // Check for two-character suffixes first (KB, MB, GB)
+    if (v.size() >= 2) {
+        std::string suffix = v.substr(v.size() - 2);
+        if (suffix == "kb") {
+            multiplier = 1000;
+            v.resize(v.size() - 2);
+        } else if (suffix == "mb") {
+            multiplier = 1000 * 1000;
+            v.resize(v.size() - 2);
+        } else if (suffix == "gb") {
+            multiplier = 1000 * 1000 * 1000;
+            v.resize(v.size() - 2);
+        }
+    }
+    // Then check for single-character suffixes (K, M, G)
+    if (multiplier == 1 && v.size() >= 1) {
+        char last = v.back();
+        if (last == 'k') {
+            multiplier = 1024;
+            v.pop_back();
+        } else if (last == 'm') {
+            multiplier = 1024 * 1024;
+            v.pop_back();
+        } else if (last == 'g') {
+            multiplier = 1024 * 1024 * 1024;
+            v.pop_back();
+        }
+    }
+    try {
+        const int64_t size = std::stoll(v);
+        if (size <= 0) {
+            throw Error(ErrorCode::ConfigError, "YTCONV_MAX_FILESIZE must be positive");
+        }
+        return size * multiplier;
+    } catch (const Error&) {
+        throw;
+    } catch (const std::exception&) {
+        throw Error(ErrorCode::ConfigError,
+                    "YTCONV_MAX_FILESIZE must be a number such as 500M or 1G");
+    }
+}
 
 bool isLoopbackBind(const std::string& bind) {
     return bind == "127.0.0.1" || bind == "localhost" || bind == "::1";
@@ -78,20 +144,60 @@ Config loadConfigFromEnv() {
     config.log_format = trimCopy(envOr("YTCONV_LOG_FORMAT", config.log_format));
     config.output_dir = trimCopy(envOr("YTCONV_OUTPUT_DIR", config.output_dir));
     config.max_concurrent = envInt("YTCONV_MAX_CONCURRENT", config.max_concurrent, 1, 32);
+    config.queue_depth = envInt("YTCONV_QUEUE_DEPTH", config.queue_depth, 1, 256);
+    config.max_active_jobs = envInt("YTCONV_MAX_ACTIVE_JOBS", config.max_active_jobs, 1, 65536);
+    config.job_history_max = envInt("YTCONV_JOB_HISTORY_MAX", config.job_history_max, 0, 100000);
+    config.job_history_ttl_sec =
+        envInt("YTCONV_JOB_HISTORY_TTL_SEC", config.job_history_ttl_sec, 1, 7 * 86400);
+    config.request_read_timeout_sec =
+        envInt("YTCONV_REQUEST_READ_TIMEOUT_SEC", config.request_read_timeout_sec, 1, 300);
+    config.max_pending_reads =
+        envInt("YTCONV_MAX_PENDING_READS", config.max_pending_reads, 1, 1024);
+    config.max_connections = envInt("YTCONV_MAX_CONNECTIONS", config.max_connections, 1, 4096);
+    if (config.max_connections < config.max_pending_reads) {
+        throw Error(ErrorCode::ConfigError,
+                    "YTCONV_MAX_CONNECTIONS must be at least YTCONV_MAX_PENDING_READS");
+    }
+    if (config.max_active_jobs < config.queue_depth) {
+        throw Error(ErrorCode::ConfigError,
+                    "YTCONV_MAX_ACTIVE_JOBS must be at least YTCONV_QUEUE_DEPTH, because every "
+                    "operation has at least one job");
+    }
+    config.ready_ttl_sec = envInt("YTCONV_READY_TTL_SEC", config.ready_ttl_sec, 0, 86400);
+    config.source_cache_ttl_sec =
+        envInt("YTCONV_SOURCE_CACHE_TTL_SEC", config.source_cache_ttl_sec, 0, 86400 * 30);
+    config.sync_conversions = envFlag("YTCONV_SYNC_CONVERSIONS");
     config.child_timeout_sec =
         envInt("YTCONV_CHILD_TIMEOUT_SEC", config.child_timeout_sec, 1, 86400);
+    config.download_timeout_sec =
+        envInt("YTCONV_DOWNLOAD_TIMEOUT_SEC", config.download_timeout_sec, 1, 86400);
+    config.convert_timeout_sec =
+        envInt("YTCONV_CONVERT_TIMEOUT_SEC", config.convert_timeout_sec, 1, 86400);
     config.socket_timeout_sec =
         envInt("YTCONV_SOCKET_TIMEOUT_SEC", config.socket_timeout_sec, 1, 300);
-    config.max_filesize = trimCopy(envOr("YTCONV_MAX_FILESIZE", config.max_filesize));
+    std::string maxFilesizeStr = trimCopy(envOr("YTCONV_MAX_FILESIZE", config.max_filesize));
+    config.max_filesize = maxFilesizeStr;
+    config.max_filesize_bytes = parseHumanSize(maxFilesizeStr);
+    if (config.max_filesize_bytes <= 0) {
+        config.max_filesize_bytes = 500 * 1024 * 1024;
+    }
     config.retries = envInt("YTCONV_RETRIES", config.retries, 0, 10);
+    config.concurrent_fragments =
+        envInt("YTCONV_CONCURRENT_FRAGMENTS", config.concurrent_fragments, 1, 16);
+    config.fragment_retries = envInt("YTCONV_FRAGMENT_RETRIES", config.fragment_retries, 0, 100);
     config.max_height = envInt("YTCONV_MAX_HEIGHT", config.max_height, 144, 4320);
+    config.cache_dir = trimCopy(envOr("YTCONV_CACHE_DIR", config.cache_dir));
+    const std::string cacheMax = trimCopy(envOr("YTCONV_SOURCE_CACHE_MAX_BYTES", ""));
+    if (!cacheMax.empty()) {
+        config.source_cache_max_bytes = parseHumanSize(cacheMax);
+    }
     config.yt_dlp_path = trimCopy(envOr("YTCONV_YT_DLP", config.yt_dlp_path));
     config.ffmpeg_path = trimCopy(envOr("YTCONV_FFMPEG", config.ffmpeg_path));
     config.api_key = envOr("YTCONV_API_KEY", "");
     config.allow_remote = envFlag("YTCONV_ALLOW_REMOTE");
-    config.allow_unauthenticated_localhost =
-        envFlag("YTCONV_ALLOW_UNAUTHENTICATED_LOCALHOST");
+    config.allow_unauthenticated_localhost = envFlag("YTCONV_ALLOW_UNAUTHENTICATED_LOCALHOST");
     config.log_urls = envFlag("YTCONV_LOG_URLS");
+    config.reuse_completed = envBool("YTCONV_REUSE_COMPLETED", config.reuse_completed);
     return config;
 }
 
@@ -112,8 +218,7 @@ void validateApiConfig(const Config& config) {
                             ". Set YTCONV_ALLOW_REMOTE=1 and YTCONV_API_KEY to enable remote bind");
         }
         if (config.api_key.empty()) {
-            throw Error(ErrorCode::ConfigError,
-                        "Remote bind requires YTCONV_API_KEY to be set");
+            throw Error(ErrorCode::ConfigError, "Remote bind requires YTCONV_API_KEY to be set");
         }
     } else if (!isLoopbackBind(config.bind)) {
         throw Error(ErrorCode::ConfigError,
