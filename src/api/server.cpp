@@ -47,7 +47,13 @@ void printServerInfo(const yt::Config& config, bool unauthenticated) {
 } // namespace
 
 int main(int argc, char* argv[]) {
-    yt::Config config = yt::loadConfigFromEnv();
+    yt::Config config;
+    try {
+        config = yt::loadConfigFromEnv();
+    } catch (const yt::Error& error) {
+        std::cerr << error.message() << '\n';
+        return error.exitCode();
+    }
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];

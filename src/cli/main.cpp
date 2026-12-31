@@ -55,7 +55,7 @@ void printUsage(const char* programName, bool unicode) {
         << "  -v, --verbose       Debug logging\n"
         << "  -q, --quiet         Log errors only\n\n"
         << "Exit codes:\n"
-        << "  0 success, 2 validation, 3 missing tools, 4 download, 5 convert, 130 canceled\n\n"
+        << "  0 success, 2 validation, 3 tools/config, 4 download, 5 convert, 130 canceled\n\n"
         << "This tool is for personal, localhost use. You are responsible for YouTube\n"
         << "Terms of Service and copyright compliance. " << dash
         << " Public internet hosting is out of scope.\n";
@@ -68,7 +68,13 @@ void printVersion() {
 } // namespace
 
 int main(int argc, char* argv[]) {
-    yt::Config config = yt::loadConfigFromEnv();
+    yt::Config config;
+    try {
+        config = yt::loadConfigFromEnv();
+    } catch (const yt::Error& error) {
+        std::cerr << error.message() << '\n';
+        return error.exitCode();
+    }
     std::vector<std::string> positionals;
     std::string formatOverride;
     bool refresh = false;

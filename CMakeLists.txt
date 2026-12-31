@@ -209,6 +209,14 @@ if(BUILD_TESTS)
     add_test(NAME no_system_in_src COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_no_system.sh)
     add_test(NAME cli_help COMMAND yt2mp3-cli --help)
     add_test(NAME cli_version COMMAND yt2mp3-cli --version)
+    add_test(NAME installed_smoke
+        COMMAND ${CMAKE_COMMAND}
+            "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+            "-DCONFIG=$<CONFIG>"
+            "-DEXPECT_API=${BUILD_API}"
+            "-DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/installed_smoke.cmake")
+    set_tests_properties(installed_smoke PROPERTIES TIMEOUT 90)
 endif()
 
 install(DIRECTORY ${YTCONV_INCLUDE_DIR}/

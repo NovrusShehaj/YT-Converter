@@ -13,7 +13,10 @@ ctest --test-dir build --output-on-failure
 `BUILD_API=ON` (the default) requires cpprestsdk and builds the separate `yt-converter-api-tests`
 binary; configuration fails when cpprestsdk is missing. Use `-DBUILD_API=OFF` for a CLI-only build.
 A Windows MSVC CLI-only build (`-DBUILD_API=OFF -DBUILD_TESTS=OFF`) is smoke-tested in CI; the
-POSIX/shell-based test fakes and API are not supported on Windows.
+POSIX/shell-based test fakes and API are not supported on Windows. The smoke uses
+a temporary install prefix, relocates the installed files and runs the CLI from
+an unrelated working directory. Native help/version and invalid configuration
+exit statuses are tested without any conversion or HTTP listener.
 `./quick-test.sh` is a wrapper around the same commands (`BUILD_API=OFF ./quick-test.sh` for CLI only).
 
 ## Static checks
@@ -46,6 +49,7 @@ Sanitizer builds use `-DYTCONV_SANITIZE=address,undefined` or `-DYTCONV_SANITIZE
 | `test_error` / `test_config` / `test_logger` | mappings, env guards, concurrent log lines |
 | `no_system_in_src` | `ctest` + CI fail if `system(` or `popen(` returns in `src/` |
 | `cli_help` / `cli_version` | `--help` and `--version` exit 0 |
+| `installed_smoke` | Install into a scratch prefix, relocate, check native binary help/version and malformed config exit 3 before tools or listener; API included only when explicitly built |
 
 Set `YTCONV_YT_DLP` and `YTCONV_FFMPEG` to the fake scripts only in tests. Production binaries look up real tools on `PATH`.
 
