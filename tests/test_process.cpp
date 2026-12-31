@@ -1,3 +1,4 @@
+#include "file_lock.h"
 #include "process.h"
 #include "test_helpers.h"
 
@@ -232,4 +233,26 @@ TEST(ProcessLines, ProgressLinesAreDelivered) {
     EXPECT_EQ(result.exit_code, 0);
     ASSERT_EQ(lines.lines.size(), 1u);
     EXPECT_EQ(lines.lines[0], "[download]  50.0% of ~100MB");
+}
+
+TEST(FileLock, AcquireCancelableHonorsProcessShutdown) {
+    yt::process::resetShutdownForTests();
+    const auto dir = makeTestDir();
+    const auto path = dir / "output.lock";
+    auto held = yt::fs_lock::FileLock::acquire(path, yt::fs_lock::Mode::Exclusive);
+    ASSERT_TRUE(held.held());
+    std::atomic<bool> finished{false};
+    bool waiterHeld = true;
+    std::thread waiter([&] {
+        auto lock = yt::fs_lock::FileLock::acquireCancelable(path, yt::fs_lock::Mode::Exclusive,
+                                                             nullptr, std::chrono::seconds(30));
+        waiterHeld = lock.held();
+        finished.store(true);
+    });
+    yt::process::requestShutdown();
+    ASSERT_TRUE(waitUntil([&] { return finished.load(); }, std::chrono::seconds(2)))
+        << "lock wait ignored process shutdown";
+    waiter.join();
+    EXPECT_FALSE(waiterHeld);
+    yt::process::resetShutdownForTests();
 }

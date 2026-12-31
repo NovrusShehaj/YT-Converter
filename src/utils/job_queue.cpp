@@ -164,6 +164,9 @@ SubmitResult Queue::submit(converter::ConversionRequest request, const std::stri
     const std::string key = coalesceKey(request, videoId);
     const std::string format = request.format;
     const std::string requestId = request.request_id;
+    if (request.admitted_at == 0) {
+        request.admitted_at = cache::nowStamp();
+    }
     std::shared_ptr<Operation> op;
     const auto active = activeByKey_.find(key);
     if (active != activeByKey_.end()) {
@@ -183,9 +186,6 @@ SubmitResult Queue::submit(converter::ConversionRequest request, const std::stri
         op = std::make_shared<Operation>();
         op->key = key;
         op->refresh = request.refresh;
-        if (request.admitted_at == 0) {
-            request.admitted_at = cache::nowStamp();
-        }
         op->request = std::move(request);
         waiting_.push_back(op);
         activeByKey_[key] = op;
@@ -193,6 +193,11 @@ SubmitResult Queue::submit(converter::ConversionRequest request, const std::stri
         cv_.notify_one();
     } else {
         result.kind = SubmitKind::Attached;
+        // A later refresh subscriber raises the shared cutoff so the operation never accepts a
+        // generation published before this request was admitted.
+        if (op->refresh) {
+            op->request.admitted_at = std::max(op->request.admitted_at, request.admitted_at);
+        }
     }
 
     Job job;

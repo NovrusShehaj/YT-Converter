@@ -671,6 +671,25 @@ class RawClient {
         return true;
     }
 
+    void shutdownWrite() {
+        if (fd_ >= 0) {
+            ::shutdown(fd_, SHUT_WR);
+        }
+    }
+
+    std::string readAvailable() {
+        pollfd pfd{fd_, POLLIN, 0};
+        if (::poll(&pfd, 1, 0) <= 0) {
+            return {};
+        }
+        char buffer[4096];
+        const ssize_t n = ::recv(fd_, buffer, sizeof(buffer), 0);
+        if (n <= 0) {
+            return {};
+        }
+        return std::string(buffer, static_cast<std::size_t>(n));
+    }
+
     // Reads until the peer closes or the timeout passes.
     std::string readAll(std::chrono::milliseconds timeout, bool* closed = nullptr) {
         std::string data;
@@ -893,6 +912,39 @@ TEST_F(GateTest, ShutdownClosesHalfReadRequests) {
     slow.readAll(std::chrono::seconds(2), &closed);
     EXPECT_TRUE(closed);
     server_.reset();
+}
+
+TEST_F(GateTest, ClientWriteHalfCloseStillReceivesTheResponse) {
+    RawClient client(port_);
+    ASSERT_TRUE(client.connected());
+    ASSERT_TRUE(client.send("GET /v1/healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"));
+    client.shutdownWrite();
+    const auto response = client.readAll(std::chrono::seconds(5));
+    EXPECT_EQ(statusOf(response), 200) << response;
+}
+
+TEST_F(GateTest, ExpectContinueIsAnsweredBeforeTheBody) {
+    const std::string body = jsonOfSize(100);
+    RawClient client(port_);
+    ASSERT_TRUE(client.connected());
+    ASSERT_TRUE(client.send(postHead("Content-Length: 100\r\nExpect: 100-continue\r\n")));
+    std::string interim;
+    ASSERT_TRUE(waitUntil(
+        [&] {
+            interim += client.readAvailable();
+            return interim.find("100 Continue") != std::string::npos;
+        },
+        std::chrono::seconds(2)))
+        << interim;
+    ASSERT_TRUE(client.send(body));
+    const auto rest = client.readAll(std::chrono::seconds(5));
+    const auto response = interim + rest;
+    EXPECT_NE(response.find("HTTP/1.1 202"), std::string::npos) << response;
+}
+
+TEST_F(GateTest, UnsupportedExpectIsRejected) {
+    const auto response = exchange(postHead("Content-Length: 2\r\nExpect: 199-ok\r\n") + "{}");
+    EXPECT_EQ(statusOf(response), 417) << response;
 }
 
 TEST_F(GateTest, InternalListenerRejectsRequestsThatBypassTheGate) {

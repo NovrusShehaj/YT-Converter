@@ -1,5 +1,6 @@
 #include "file_lock.h"
 #include "error.h"
+#include "process.h"
 
 #include <cerrno>
 #include <cstring>
@@ -53,7 +54,8 @@ FileLock FileLock::acquireCancelable(const std::filesystem::path& path, Mode mod
         if (held.held()) {
             return held;
         }
-        if ((cancel && cancel->load()) || std::chrono::steady_clock::now() >= deadline) {
+        if ((cancel && cancel->load()) || yt::process::shutdownRequested() ||
+            std::chrono::steady_clock::now() >= deadline) {
             return FileLock();
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
