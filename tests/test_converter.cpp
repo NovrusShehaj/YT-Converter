@@ -8,7 +8,10 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <system_error>
 #include <thread>
+
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -190,6 +193,36 @@ TEST_F(ConverterTest, StreamingFailuresAreClassified) {
         yt::Error);
     EXPECT_EQ(countPartialFiles(output_), 0);
     EXPECT_FALSE(std::filesystem::exists(output_ / "dQw4w9WgXcQ.wav"));
+}
+
+TEST_F(ConverterTest, Mp4PublicationDoesNotShareCachedSourceInode) {
+    yt::converter::ConversionRequest request;
+    request.url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    request.format = "mp4";
+    request.config = testConfig(output_, fakePath("yt-dlp"), fakePath("ffmpeg"));
+    const auto result = yt::converter::processVideo(request);
+    const fs::path output = result.output_path;
+    fs::path cached;
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(output_ / "cache" / "src", ec);
+         it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (!ec && it->path().filename() == "source.mp4") {
+            cached = it->path();
+            break;
+        }
+    }
+    ASSERT_FALSE(cached.empty()) << "cached source.mp4 was not published";
+    EXPECT_FALSE(fs::equivalent(cached, output));
+    EXPECT_EQ(readFile(cached), "FAKE");
+    writeFile(output, "MUTATED-OUTPUT");
+    EXPECT_EQ(readFile(cached), "FAKE") << "editing the published MP4 mutated the cached source";
+
+    auto force = request;
+    force.config.force = true;
+    const auto replaced = yt::converter::processVideo(force);
+    EXPECT_FALSE(replaced.downloaded);
+    EXPECT_EQ(readFile(cached), "FAKE");
+    EXPECT_EQ(readFile(replaced.output_path), "FAKE");
 }
 
 TEST_F(ConverterTest, ReuseSkipsSecondDownload) {

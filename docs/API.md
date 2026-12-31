@@ -86,7 +86,7 @@ Sharing and ordering rules:
 
 - Requests share an operation only with the same video, format, and policy class (reuse,
   replace, refresh). A `refresh` shares only a refresh operation that has not started, and only
-  a download that started after the refresh was admitted, so it never reuses older bytes.
+  a download that started after the latest subscriber was admitted, so it never reuses older bytes.
 - Writers to one output are serialized. Before publishing, a writer skips publication (and
   reports the existing output with `reused: true`) when the output was built from a newer source
   generation, or, for non-refresh replacements, when it was republished after this request was

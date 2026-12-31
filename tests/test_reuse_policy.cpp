@@ -378,6 +378,52 @@ TEST_F(ReusePolicyTest, QueueCoalescesOnlyCompatiblePolicies) {
     EXPECT_EQ(queue.stats().queued_operations, 3u);
 }
 
+TEST_F(ReusePolicyTest, QueueAttachedRefreshAdvancesAdmissionCutoff) {
+    // Occupy the only worker so two refresh subscribers stay queued. An intervening publication
+    // after the first admission must not satisfy the later subscriber.
+    yt::jobs::Queue queue;
+    struct Stop {
+        yt::jobs::Queue& queue;
+        fs::path gate;
+        ~Stop() {
+            openGate(gate);
+            queue.stop();
+        }
+    } stop{queue, gate_};
+    queue.start(1, 8);
+    auto busy = request("mp3", "BUSY", output_);
+    busy.url = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
+    busy.config.yt_dlp_path =
+        wrapper(scripts_, "ytdlp-busy-cutoff", {{"YTCONV_YTDLP_GATE_DIR", gate_.string()}});
+    ASSERT_EQ(queue.submit(busy, "jNQXAC9IVRw", "busy").kind, yt::jobs::SubmitKind::Queued);
+    ASSERT_TRUE(waitUntil([&] { return !gateStartedPids(gate_).empty(); }));
+
+    auto first = request("mp3", "REFRESH-LATE", output_);
+    first.refresh = true;
+    first.admitted_at = 1;
+    ASSERT_EQ(queue.submit(first, kVideo, "r1").kind, yt::jobs::SubmitKind::Queued);
+
+    yt::converter::processVideo(request("wav", "INTERVENING", output_));
+    auto second = request("mp3", "UNUSED", output_);
+    second.refresh = true;
+    second.admitted_at = yt::cache::nowStamp() + 1;
+    EXPECT_EQ(queue.submit(second, kVideo, "r2").kind, yt::jobs::SubmitKind::Attached);
+
+    openGate(gate_);
+    ASSERT_TRUE(waitUntil([&] {
+        const auto a = queue.find("r1");
+        const auto b = queue.find("r2");
+        return a && b && a->state == yt::jobs::JobState::Succeeded &&
+               b->state == yt::jobs::JobState::Succeeded;
+    }));
+    const auto firstSnap = queue.find("r1");
+    const auto secondSnap = queue.find("r2");
+    ASSERT_TRUE(firstSnap && secondSnap);
+    EXPECT_FALSE(firstSnap->source_cache_hit);
+    EXPECT_FALSE(secondSnap->source_cache_hit);
+    EXPECT_EQ(readFile(output_ / (std::string(kVideo) + ".mp3")), "OUT:REFRESH-LATE");
+}
+
 TEST_F(ReusePolicyTest, QueueRefreshDoesNotAttachToAStartedRefresh) {
     yt::jobs::Queue queue;
     struct Stop {

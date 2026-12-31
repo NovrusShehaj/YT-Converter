@@ -1,3 +1,4 @@
+#include "file_lock.h"
 #include "process_runner.h"
 #include "test_helpers.h"
 
@@ -286,3 +287,25 @@ TEST(ProcessPipeline, CancellationStopsBothChildren) {
     EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(5));
 }
 #endif
+
+TEST(FileLock, AcquireCancelableHonorsProcessShutdown) {
+    yt::process::resetShutdownForTests();
+    const auto dir = makeTestDir();
+    const auto path = dir / "output.lock";
+    auto held = yt::fs_lock::FileLock::acquire(path, yt::fs_lock::Mode::Exclusive);
+    ASSERT_TRUE(held.held());
+    std::atomic<bool> finished{false};
+    bool waiterHeld = true;
+    std::thread waiter([&] {
+        auto lock = yt::fs_lock::FileLock::acquireCancelable(path, yt::fs_lock::Mode::Exclusive,
+                                                             nullptr, std::chrono::seconds(30));
+        waiterHeld = lock.held();
+        finished.store(true);
+    });
+    yt::process::requestShutdown();
+    ASSERT_TRUE(waitUntil([&] { return finished.load(); }, std::chrono::seconds(2)))
+        << "lock wait ignored process shutdown";
+    waiter.join();
+    EXPECT_FALSE(waiterHeld);
+    yt::process::resetShutdownForTests();
+}
