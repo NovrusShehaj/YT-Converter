@@ -60,6 +60,9 @@ struct ConversionResult {
 //
 // Completed-output reuse requires reuse_completed && !force && !refresh plus a usable file.
 bool allowsCompletedOutputReuse(const ConversionRequest& request);
+// Seconds a waiter may block on the per-output writer lock. Streaming holds that lock through
+// download as well as encode, so the budget includes download_timeout_sec in that case.
+int writerLockWaitSec(const Config& config, bool streamingDownload);
 // Returns the completed-output result when the policy allows reuse and the output is usable.
 std::optional<ConversionResult> findReusableOutput(const ConversionRequest& request);
 

@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <system_error>
@@ -193,6 +194,39 @@ TEST_F(ConverterTest, StreamingFailuresAreClassified) {
         yt::Error);
     EXPECT_EQ(countPartialFiles(output_), 0);
     EXPECT_FALSE(std::filesystem::exists(output_ / "dQw4w9WgXcQ.wav"));
+}
+
+TEST_F(ConverterTest, StreamingConsumerFailureDoesNotWaitForProducer) {
+    setenv("YTCONV_FAKE_SLEEP", "20", 1);
+    setenv("YTCONV_FAKE_CONTENT", "OK", 1);
+    yt::converter::ConversionRequest request;
+    request.url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    request.format = "mp3";
+    request.config = testConfig(output_, fakePath("yt-dlp"), fakePath("fail"));
+    request.config.streaming_pipe = true;
+    request.config.download_timeout_sec = 15;
+    request.config.convert_timeout_sec = 10;
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_THROW(
+        {
+            try {
+                yt::converter::processVideo(request);
+            } catch (const yt::Error& error) {
+                EXPECT_EQ(error.code(), yt::ErrorCode::ConversionFailed);
+                throw;
+            }
+        },
+        yt::Error);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(5));
+    EXPECT_EQ(countPartialFiles(output_), 0);
+}
+
+TEST(Converter, WriterLockWaitIncludesStreamingDownloadTimeout) {
+    yt::Config config;
+    config.convert_timeout_sec = 1;
+    config.download_timeout_sec = 40;
+    EXPECT_EQ(yt::converter::writerLockWaitSec(config, false), 31);
+    EXPECT_EQ(yt::converter::writerLockWaitSec(config, true), 71);
 }
 
 TEST_F(ConverterTest, Mp4PublicationDoesNotShareCachedSourceInode) {

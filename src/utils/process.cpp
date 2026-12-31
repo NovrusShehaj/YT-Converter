@@ -575,23 +575,29 @@ PipelineResult runPipelinePosix(const std::vector<std::string>& firstArgv,
     LineBuffer err2Line;
     LineBuffer out2Line;
 
+    auto dropCaptures = [&]() {
+        err1Read.close();
+        err2Read.close();
+        out2Read.close();
+    };
+
     auto pumpFd = [](Fd& source, std::string& capture, LineBuffer& line, const RunOptions& options,
                      RunResult& result) {
-        char chunk[4096];
-        while (source.fd >= 0) {
-            const ssize_t n = ::read(source.fd, chunk, sizeof(chunk));
-            if (n > 0) {
-                consumeChunk(capture, line, chunk, static_cast<std::size_t>(n), options, result);
-                continue;
-            }
-            if (n < 0 && errno == EINTR) {
-                continue;
-            }
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                return;
-            }
-            source.close();
+        // One small read per pass so a chatty child cannot starve timeout and cancellation
+        // checks in the outer loop. Remaining bytes stay readable for the next poll.
+        char chunk[512];
+        if (source.fd < 0) {
+            return;
         }
+        const ssize_t n = ::read(source.fd, chunk, sizeof(chunk));
+        if (n > 0) {
+            consumeChunk(capture, line, chunk, static_cast<std::size_t>(n), options, result);
+            return;
+        }
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
+            return;
+        }
+        source.close();
     };
 
     while (!firstDone || !secondDone) {
@@ -604,6 +610,7 @@ PipelineResult runPipelinePosix(const std::vector<std::string>& firstArgv,
         if (cancelRequested && !cancelArmed) {
             cancelArmed = true;
             cancelKillAt = now + std::chrono::seconds(2);
+            dropCaptures();
             if (!firstDone) {
                 killProcessGroup(pid1, SIGTERM);
             }
@@ -624,11 +631,13 @@ PipelineResult runPipelinePosix(const std::vector<std::string>& firstArgv,
                 firstTimedOut = true;
                 killProcessGroup(pid1, SIGKILL);
                 killProcessGroup(pid2, SIGKILL);
+                dropCaptures();
             }
             if (secondClockStarted && !secondDone && !secondTimedOut && now >= secondDeadline) {
                 secondTimedOut = true;
                 killProcessGroup(pid1, SIGKILL);
                 killProcessGroup(pid2, SIGKILL);
+                dropCaptures();
             }
         }
 
@@ -716,6 +725,13 @@ PipelineResult runPipelinePosix(const std::vector<std::string>& firstArgv,
                     pipeline.second.exit_code = WEXITSTATUS(status);
                 } else if (WIFSIGNALED(status)) {
                     pipeline.second.exit_code = 128 + WTERMSIG(status);
+                }
+                // Encoding already failed; do not wait for the producer to hit its download
+                // timeout. SIGKILL here is not a user cancel and must not set cancelArmed, or
+                // streamAudioToFfmpeg would report Canceled instead of the consumer error.
+                if (!firstDone && !cancelArmed && !secondTimedOut &&
+                    pipeline.second.exit_code != 0) {
+                    killProcessGroup(pid1, SIGKILL);
                 }
             }
         }

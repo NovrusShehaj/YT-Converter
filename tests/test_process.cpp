@@ -286,6 +286,40 @@ TEST(ProcessPipeline, CancellationStopsBothChildren) {
     EXPECT_TRUE(result.second.canceled);
     EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(5));
 }
+
+TEST(ProcessPipeline, ConsumerFailureStopsProducer) {
+    yt::process::RunOptions first;
+    first.timeout_ms = 8000;
+    yt::process::RunOptions second;
+    second.timeout_ms = 5000;
+    const auto started = std::chrono::steady_clock::now();
+    const auto result =
+        yt::process::runPipeline(writer({"sleep:30000"}), first, writer({"exit:7"}), second);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(3));
+    EXPECT_EQ(result.second.exit_code, 7);
+    EXPECT_NE(result.first.exit_code, 0);
+    EXPECT_FALSE(result.first.timed_out);
+    EXPECT_FALSE(result.second.timed_out);
+    EXPECT_FALSE(result.first.canceled);
+    EXPECT_FALSE(result.second.canceled);
+}
+
+TEST(ProcessPipeline, PumpReturnsToHonorTimeout) {
+    Lines lines;
+    yt::process::RunOptions first;
+    first.timeout_ms = 400;
+    first.capture_stdout = false;
+    auto second = callbackOptions(lines);
+    second.timeout_ms = 30000;
+    second.on_line = [](const std::string&, void*) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    const auto started = std::chrono::steady_clock::now();
+    const auto result =
+        yt::process::runPipeline(writer({"sleep:30000"}), first, writer({"errspam:x"}), second);
+    EXPECT_TRUE(result.first.timed_out);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(3));
+}
 #endif
 
 TEST(FileLock, AcquireCancelableHonorsProcessShutdown) {

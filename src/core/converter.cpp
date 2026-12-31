@@ -582,9 +582,13 @@ StreamingOutcome streamAudioToFfmpeg(const ConversionRequest& request,
     }
     const bool secondFailed = result.second_started && result.second.exit_code != 0 &&
                               !result.second.canceled && !result.second.timed_out;
-    const bool firstPipeClosed =
-        result.first.exit_code == 0 || result.first.exit_code == 128 + 13; // SIGPIPE
-    if (secondFailed && firstPipeClosed) {
+    // 0 / SIGPIPE: producer saw the consumer close the pipe. SIGKILL / SIGTERM: runPipeline
+    // stopped the producer after the consumer failed so the worker does not wait out the
+    // download timeout. In all of these cases the consumer's error is the cause.
+    const int firstExit = result.first.exit_code;
+    const bool firstStoppedForConsumer =
+        firstExit == 0 || firstExit == 128 + 13 || firstExit == 128 + 9 || firstExit == 128 + 15;
+    if (secondFailed && firstStoppedForConsumer) {
         if (result.first.exit_code == 0) {
             yt::metrics::recordDownload(true, downloadMs, 0);
         } else {
@@ -710,6 +714,14 @@ struct CacheMaintenance {
 
 bool allowsCompletedOutputReuse(const ConversionRequest& request) {
     return request.config.reuse_completed && !request.config.force && !request.refresh;
+}
+
+int writerLockWaitSec(const Config& config, bool streamingDownload) {
+    int seconds = config.convert_timeout_sec + 30;
+    if (streamingDownload) {
+        seconds += config.download_timeout_sec;
+    }
+    return seconds;
 }
 
 std::optional<ConversionResult> findReusableOutput(const ConversionRequest& request) {
@@ -840,12 +852,13 @@ ConversionResult processVideo(const ConversionRequest& rawRequest) {
         // A canceled request stops here even when it carried a download that others still use.
         throwIfCanceled(request);
 
-        // One writer per final output, across threads and processes. Held through the encode so
-        // competing writers neither duplicate work nor interleave publication.
+        // One writer per final output, across threads and processes. Held through the encode
+        // (and, for an uncached streaming download, through yt-dlp as well) so competing writers
+        // neither duplicate work nor interleave publication.
         const fs::path lockDir = outputRoot / "cache" / "locks";
         createPrivateDir(lockDir);
-        const auto waitLimit = std::chrono::seconds(
-            static_cast<std::int64_t>(request.config.convert_timeout_sec) + 30);
+        const auto waitLimit =
+            std::chrono::seconds(writerLockWaitSec(request.config, streamDownload));
         fs_lock::FileLock writer = fs_lock::FileLock::acquireCancelable(
             lockDir / (finalPath.filename().string() + ".lock"), fs_lock::Mode::Exclusive,
             request.cancel, waitLimit);
